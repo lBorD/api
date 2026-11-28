@@ -12,6 +12,7 @@ import {
   healthRoutes,
   statusRoutes,
   teamRoutes,
+  accountRoutes,
 } from './src/routes/index.js';
 
 const app = express();
@@ -49,6 +50,7 @@ app.use('/users', userRoutes);
 app.use('/health', healthRoutes);
 app.use('/status', statusRoutes);
 app.use('/team', teamRoutes);
+app.use('/account', accountRoutes);
 
 const port = process.env.PORT || 3000;
 
