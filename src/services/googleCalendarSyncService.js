@@ -8,6 +8,11 @@ import {
   updateGoogleCalendarEvent,
 } from './googleCalendarService.js';
 import { getDisplayName } from '../utils/account.js';
+import {
+  calculateDiscountAmount,
+  calculateDiscountedTotal,
+  getStoredDiscount,
+} from '../utils/appointmentDiscount.js';
 
 const GOOGLE_PROVIDER = 'google';
 const ACCESS_TOKEN_REFRESH_WINDOW_MS = 60 * 1000;
@@ -118,6 +123,10 @@ const formatCurrency = (value = 0) => Number(value || 0).toLocaleString('pt-BR',
   currency: 'BRL',
 });
 
+const formatPercent = (value = 0) => `${Number(value || 0).toLocaleString('pt-BR', {
+  maximumFractionDigits: 2,
+})}%`;
+
 const calculateRemainingAmount = (price = 0, depositAmount = 0) => {
   const total = Math.max(Number(price || 0), 0);
   const deposit = Math.max(Number(depositAmount || 0), 0);
@@ -140,8 +149,18 @@ const buildDescription = (appointment) => {
 
   lines.push(`Servicos: ${buildServiceName(appointment)}`);
   lines.push(`Valor: ${formatCurrency(price)}`);
+
+  // Sem desconto a descricao fica exatamente como antes.
+  const discount = getStoredDiscount(appointment);
+  const total = calculateDiscountedTotal(price, discount);
+  if (discount) {
+    const percentLabel = discount.type === 'percent' ? ` (${formatPercent(discount.value)})` : '';
+    lines.push(`Desconto: -${formatCurrency(calculateDiscountAmount(price, discount))}${percentLabel}`);
+    lines.push(`Total: ${formatCurrency(total)}`);
+  }
+
   lines.push(`Sinal: ${formatCurrency(depositAmount)}`);
-  lines.push(`Falta pagar: ${formatCurrency(calculateRemainingAmount(price, depositAmount))}`);
+  lines.push(`Falta pagar: ${formatCurrency(calculateRemainingAmount(total, depositAmount))}`);
 
   const createdByName = getDisplayName(getModelValue(appointment, 'createdBy'));
   if (createdByName) {

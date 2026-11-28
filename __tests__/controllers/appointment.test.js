@@ -764,4 +764,293 @@ describe('AppointmentController', () => {
       }));
     });
   });
+
+  describe('desconto no atendimento', () => {
+    const createPayload = {
+      clientId: 1,
+      serviceIds: [service.id],
+      startAt: '2026-06-01T14:00:00.000Z',
+    };
+    // Servico de R$ 120, o exemplo dos criterios de aceite.
+    const service120 = { ...service, price: 120 };
+    const snapshot120 = { ...snapshotOfService, price: 120 };
+
+    // O Postgres devolve DECIMAL como texto, entao o valor gravado vem assim.
+    const loadedWithDiscount = (discountType, discountValue, overrides = {}) => ({
+      ...buildLoadedAppointment(0),
+      price: 120,
+      discountType,
+      discountValue,
+      ...overrides,
+    });
+
+    beforeEach(() => {
+      configureFindAllMocks({ snapshotRows: [], catalogServices: [service120] });
+      Appointment.create.mockResolvedValue({ id: 10 });
+    });
+
+    it('sem desconto mantem o comportamento e devolve subtotal igual ao total', async () => {
+      configureFindOneMocks({ ...buildLoadedAppointment(0), price: 120 });
+
+      const response = await request(app)
+        .post('/appointments')
+        .send({ ...createPayload, depositAmount: 0 })
+        .expect(201);
+
+      expect(Appointment.create).toHaveBeenCalledWith(
+        expect.objectContaining({ price: 120, discountType: null, discountValue: null }),
+        expect.any(Object),
+      );
+      expect(response.body).toEqual(expect.objectContaining({
+        price: 120,
+        subtotal: 120,
+        discount: null,
+        total: 120,
+      }));
+    });
+
+    it('10% sobre R$ 120 abate R$ 12 e fecha em R$ 108', async () => {
+      configureFindOneMocks(loadedWithDiscount('percent', '10.00'));
+
+      const response = await request(app)
+        .post('/appointments')
+        .send({ ...createPayload, depositAmount: 0, discount: { type: 'percent', value: 10 } })
+        .expect(201);
+
+      expect(Appointment.create).toHaveBeenCalledWith(
+        expect.objectContaining({ price: 120, discountType: 'percent', discountValue: 10 }),
+        expect.any(Object),
+      );
+      expect(response.body).toEqual(expect.objectContaining({
+        price: 120,
+        subtotal: 120,
+        discount: { type: 'percent', value: 10, amount: 12 },
+        total: 108,
+      }));
+    });
+
+    it('R$ 20 sobre R$ 120 fecha em R$ 100', async () => {
+      configureFindOneMocks(loadedWithDiscount('amount', '20.00'));
+
+      const response = await request(app)
+        .post('/appointments')
+        .send({ ...createPayload, depositAmount: 0, discount: { type: 'amount', value: '20,00' } })
+        .expect(201);
+
+      expect(Appointment.create).toHaveBeenCalledWith(
+        expect.objectContaining({ discountType: 'amount', discountValue: 20 }),
+        expect.any(Object),
+      );
+      expect(response.body).toEqual(expect.objectContaining({
+        discount: { type: 'amount', value: 20, amount: 20 },
+        total: 100,
+      }));
+    });
+
+    it('arredonda o percentual para o centavo', async () => {
+      configureFindAllMocks({ snapshotRows: [], catalogServices: [{ ...service, price: 99.99 }] });
+      configureFindOneMocks(loadedWithDiscount('percent', '15.00', { price: 99.99 }));
+
+      const response = await request(app)
+        .post('/appointments')
+        .send({ ...createPayload, depositAmount: 0, discount: { type: 'percent', value: 15 } })
+        .expect(201);
+
+      // 15% de R$ 99,99 = R$ 14,9985, arredondado para R$ 15,00.
+      expect(response.body.discount.amount).toBe(15);
+      expect(response.body.total).toBe(84.99);
+    });
+
+    it('meio centavo exato arredonda para cima', async () => {
+      configureFindAllMocks({ snapshotRows: [], catalogServices: [{ ...service, price: 7.5 }] });
+      configureFindOneMocks(loadedWithDiscount('percent', '17.40', { price: 7.5 }));
+
+      const response = await request(app)
+        .post('/appointments')
+        .send({ ...createPayload, depositAmount: 0, discount: { type: 'percent', value: 17.4 } })
+        .expect(201);
+
+      // 17,4% de R$ 7,50 = R$ 1,305. Em ponto flutuante a conta dava R$ 1,30.
+      expect(response.body.discount.amount).toBe(1.31);
+      expect(response.body.total).toBe(6.19);
+    });
+
+    it('grava o sinal ja em centavos, o mesmo valor que validou', async () => {
+      configureFindOneMocks(loadedWithDiscount('percent', '10.00'));
+
+      await request(app)
+        .post('/appointments')
+        .send({ ...createPayload, depositAmount: '33.333', discount: { type: 'percent', value: 10 } })
+        .expect(201);
+
+      expect(Appointment.create).toHaveBeenCalledWith(
+        expect.objectContaining({ depositAmount: 33.33 }),
+        expect.any(Object),
+      );
+    });
+
+    it('sinal padrao sai do total com desconto', async () => {
+      configureFindOneMocks(loadedWithDiscount('percent', '10.00'));
+
+      await request(app)
+        .post('/appointments')
+        .send({ ...createPayload, discount: { type: 'percent', value: 10 } })
+        .expect(201);
+
+      // 30% de R$ 108, e nao de R$ 120.
+      expect(Appointment.create).toHaveBeenCalledWith(
+        expect.objectContaining({ depositAmount: 32.4 }),
+        expect.any(Object),
+      );
+    });
+
+    it('recusa desconto em R$ maior que o valor dos servicos', async () => {
+      configureFindOneMocks(loadedWithDiscount(null, null));
+
+      await request(app)
+        .post('/appointments')
+        .send({ ...createPayload, depositAmount: 0, discount: { type: 'amount', value: 130 } })
+        .expect(400);
+
+      expect(Appointment.create).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['tipo desconhecido', { type: 'brinde', value: 10 }],
+      ['valor zero', { type: 'amount', value: 0 }],
+      ['valor negativo', { type: 'percent', value: -5 }],
+      ['percentual acima de 100', { type: 'percent', value: 101 }],
+      ['valor que nao e numero', { type: 'amount', value: 'dez' }],
+      ['formato invalido', 'dez por cento'],
+      ['texto hexadecimal', { type: 'amount', value: '0x10' }],
+      ['notacao cientifica', { type: 'percent', value: '1e2' }],
+    ])('recusa desconto invalido (%s)', async (_label, discount) => {
+      configureFindOneMocks(loadedWithDiscount(null, null));
+
+      await request(app)
+        .post('/appointments')
+        .send({ ...createPayload, depositAmount: 0, discount })
+        .expect(400);
+
+      expect(Appointment.create).not.toHaveBeenCalled();
+    });
+
+    it('recusa sinal maior que o total com desconto', async () => {
+      configureFindOneMocks(loadedWithDiscount(null, null));
+
+      await request(app)
+        .post('/appointments')
+        .send({ ...createPayload, depositAmount: 115, discount: { type: 'percent', value: 10 } })
+        .expect(400);
+
+      expect(Appointment.create).not.toHaveBeenCalled();
+    });
+
+    it('preserva o desconto quando a edicao mexe so na observacao', async () => {
+      const appointment = configureUpdateMocks({
+        snapshotRows: [snapshot120],
+        catalogServices: [service120],
+        stored: { price: 120, discountType: 'percent', discountValue: '10.00' },
+      });
+
+      await request(app)
+        .patch('/appointments/10')
+        .send({ notes: 'Pagou no pix' })
+        .expect(200);
+
+      expect(appointment.update).toHaveBeenCalledWith(
+        expect.objectContaining({ price: 120, discountType: 'percent', discountValue: 10 }),
+        expect.any(Object),
+      );
+    });
+
+    it('remove o desconto com discount null', async () => {
+      const appointment = configureUpdateMocks({
+        snapshotRows: [snapshot120],
+        catalogServices: [service120],
+        stored: { price: 120, discountType: 'amount', discountValue: '20.00' },
+      });
+
+      await request(app)
+        .patch('/appointments/10')
+        .send({ discount: null })
+        .expect(200);
+
+      expect(appointment.update).toHaveBeenCalledWith(
+        expect.objectContaining({ discountType: null, discountValue: null }),
+        expect.any(Object),
+      );
+    });
+
+    it('desconto em % acompanha o preco de hoje', async () => {
+      const appointment = configureUpdateMocks({
+        snapshotRows: [snapshotOfService],
+        catalogServices: [readjustedService],
+        stored: { discountType: 'percent', discountValue: '10.00' },
+      });
+
+      await request(app)
+        .patch('/appointments/10')
+        .send({ refreshPrices: true })
+        .expect(200);
+
+      expect(appointment.update).toHaveBeenCalledWith(
+        expect.objectContaining({ price: 260, discountType: 'percent', discountValue: 10 }),
+        expect.any(Object),
+      );
+    });
+
+    it('desconto em R$ que passa do preco de hoje recusa a edicao', async () => {
+      const appointment = configureUpdateMocks({
+        snapshotRows: [snapshotOfService],
+        catalogServices: [{ ...service, price: 150 }],
+        stored: { discountType: 'amount', discountValue: '180.00' },
+      });
+
+      await request(app)
+        .patch('/appointments/10')
+        .send({ refreshPrices: true })
+        .expect(400);
+
+      expect(appointment.update).not.toHaveBeenCalled();
+    });
+
+    it('recusa desconto invalido na edicao', async () => {
+      const appointment = configureUpdateMocks({
+        snapshotRows: [snapshot120],
+        catalogServices: [service120],
+      });
+
+      await request(app)
+        .patch('/appointments/10')
+        .send({ discount: { type: 'percent', value: 150 } })
+        .expect(400);
+
+      expect(appointment.update).not.toHaveBeenCalled();
+    });
+
+    it('devolve subtotal, desconto e total na listagem', async () => {
+      Appointment.findAll.mockResolvedValue([
+        loadedWithDiscount('amount', '20.00'),
+        { ...buildLoadedAppointment(0), id: 11 },
+      ]);
+
+      const response = await request(app)
+        .get('/appointments?from=2026-06-01T00:00:00.000Z&to=2026-06-02T00:00:00.000Z')
+        .expect(200);
+
+      expect(response.body[0]).toEqual(expect.objectContaining({
+        price: 120,
+        subtotal: 120,
+        discount: { type: 'amount', value: 20, amount: 20 },
+        total: 100,
+      }));
+      expect(response.body[1]).toEqual(expect.objectContaining({
+        price: 200,
+        subtotal: 200,
+        discount: null,
+        total: 200,
+      }));
+    });
+  });
 });
