@@ -44,6 +44,12 @@ const User = sequelize.define('User', {
     type: DataTypes.INTEGER,
     allowNull: true,
   },
+  // Preferencias da conta (recursos opcionais). Ver utils/accountSettings.js.
+  settings: {
+    type: DataTypes.JSONB,
+    allowNull: false,
+    defaultValue: {},
+  },
 }, {
   timestamps: true,
   tableName: 'users',

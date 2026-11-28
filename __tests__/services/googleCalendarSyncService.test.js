@@ -81,6 +81,7 @@ describe('googleCalendarSyncService', () => {
     expect(description).toContain('Valor: R$ 200,00');
     expect(description).toContain('Sinal: R$ 60,00');
     expect(description).toContain('Falta pagar: R$ 140,00');
+    expect(description).not.toContain('Desconto');
     expect(appointment.update).toHaveBeenCalledWith(expect.objectContaining({
       googleCalendarId: 'primary',
       googleEventId: 'google-event-1',
@@ -117,6 +118,40 @@ describe('googleCalendarSyncService', () => {
       lastSyncStatus: 'failed',
       lastSyncError: 'Quota exceeded',
     }));
+  });
+
+  it('inclui o desconto na descricao e calcula o que falta sobre o total', async () => {
+    const connection = assignableModel({
+      userId: 1,
+      provider: 'google',
+      enabled: true,
+      calendarId: 'primary',
+      accessTokenEncrypted: encryptToken('access-token'),
+      refreshTokenEncrypted: encryptToken('refresh-token'),
+      accessTokenExpiresAt: new Date(Date.now() + 3600 * 1000),
+    });
+    const appointment = buildAppointment({
+      price: 120,
+      depositAmount: 30,
+      discountType: 'percent',
+      discountValue: '10.00',
+    });
+
+    CalendarConnection.findOne.mockResolvedValue(connection);
+    global.fetch.mockResolvedValueOnce({
+      ok: true,
+      text: async () => JSON.stringify({ id: 'google-event-2' }),
+    });
+
+    await syncAppointmentToGoogle({ appointment, userId: 1, action: 'upsert' });
+
+    const eventPayload = JSON.parse(global.fetch.mock.calls[0][1].body);
+    const description = eventPayload.description.replace(/ /g, ' ');
+    expect(description).toContain('Valor: R$ 120,00');
+    expect(description).toContain('Desconto: -R$ 12,00 (10%)');
+    expect(description).toContain('Total: R$ 108,00');
+    expect(description).toContain('Sinal: R$ 30,00');
+    expect(description).toContain('Falta pagar: R$ 78,00');
   });
 
   it('marca disabled quando nao ha conexao ativa', async () => {

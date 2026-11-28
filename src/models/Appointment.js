@@ -36,6 +36,21 @@ const Appointment = sequelize.define('Appointment', {
     allowNull: true,
     defaultValue: 0,
   },
+  // Duracao ajustada so neste atendimento; null usa a soma dos servicos.
+  durationMinutes: {
+    type: DataTypes.INTEGER,
+    allowNull: true,
+  },
+  // Desconto do atendimento: 'amount' (R$) ou 'percent'. null = sem desconto.
+  // O `price` continua sendo a soma dos servicos; ver utils/appointmentDiscount.js.
+  discountType: {
+    type: DataTypes.STRING,
+    allowNull: true,
+  },
+  discountValue: {
+    type: DataTypes.DECIMAL(10, 2),
+    allowNull: true,
+  },
   status: {
     type: DataTypes.STRING,
     allowNull: false,

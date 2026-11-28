@@ -10,9 +10,18 @@ import {
   queueAppointmentGoogleSync,
 } from '../services/googleCalendarSyncService.js';
 import { getActorId, getDisplayName } from '../utils/account.js';
+import {
+  buildDiscountPayload,
+  calculateDiscountedTotal,
+  discountExceedsSubtotal,
+  getStoredDiscount,
+  parseDiscountInput,
+  toCents,
+} from '../utils/appointmentDiscount.js';
 
 const ALLOWED_STATUS = ['scheduled', 'canceled', 'completed'];
 const DEFAULT_DEPOSIT_RATE = 0.3;
+const MAX_DURATION_MINUTES = 12 * 60;
 
 if (typeof Appointment?.belongsTo === 'function') {
   if (!Appointment.associations || !Appointment.associations.client) {
@@ -149,6 +158,15 @@ const loadServicesByIds = async (userId, serviceIds) => {
   return orderedServices.every(Boolean) ? orderedServices : null;
 };
 
+// A usuaria encurta ou estica um atendimento conforme a cliente, sem mexer no
+// cadastro do servico. `null` e o padrao: a soma do estimatedTime dos servicos.
+const isValidDurationMinutes = (value) => (
+  value === null
+  || (Number.isInteger(value) && value > 0 && value <= MAX_DURATION_MINUTES)
+);
+
+const calculateEndAt = (startAt, minutes) => new Date(startAt.getTime() + minutes * 60 * 1000);
+
 const calculateServicesTotals = (services) => services.reduce((totals, service) => ({
   price: totals.price + Number(service.price || 0),
   estimatedTime: totals.estimatedTime + Number(service.estimatedTime || 0),
@@ -279,18 +297,31 @@ const toPayload = (appointment) => {
     .map((service) => service.name)
     .filter(Boolean)
     .join(' + ');
+  const startAt = new Date(appointment.startAt);
+  const endAt = new Date(appointment.endAt);
+  const hasCustomDuration = appointment.durationMinutes !== null && appointment.durationMinutes !== undefined;
+  const subtotal = roundCurrency(Number(appointment.price || 0));
+  const discount = getStoredDiscount(appointment);
 
   return {
     id: appointment.id,
-    startAt: new Date(appointment.startAt).toISOString(),
-    endAt: new Date(appointment.endAt).toISOString(),
+    startAt: startAt.toISOString(),
+    endAt: endAt.toISOString(),
+    // Duracao efetiva, ajustada ou derivada: o endAt ja foi gravado com ela.
+    durationMinutes: Math.round((endAt.getTime() - startAt.getTime()) / (60 * 1000)),
+    hasCustomDuration,
     clientId: appointment.clientId,
     serviceId: serviceIds[0] || appointment.serviceId,
     serviceIds,
     services,
     clientName: appointment.client?.name || null,
     serviceName: serviceName || appointment.service?.name || null,
+    // `price` segue sendo a soma dos servicos, por compatibilidade com app
+    // antigo; o que a cliente paga e o `total`.
     price: Number(appointment.price),
+    subtotal,
+    discount: buildDiscountPayload(subtotal, discount),
+    total: calculateDiscountedTotal(subtotal, discount),
     depositAmount: appointment.depositAmount !== null && appointment.depositAmount !== undefined
       ? Number(appointment.depositAmount)
       : 0,
@@ -408,6 +439,17 @@ class AppointmentController {
         return res.status(400).json({ error: 'depositAmount invalido.' });
       }
 
+      const durationMinutes = req.body.durationMinutes ?? null;
+      if (!isValidDurationMinutes(durationMinutes)) {
+        return res.status(400).json({ error: `durationMinutes invalido. Use minutos inteiros entre 1 e ${MAX_DURATION_MINUTES}.` });
+      }
+
+      const { discount: requestedDiscount, error: discountError } = parseDiscountInput(req.body.discount);
+      if (discountError) {
+        return res.status(400).json({ error: discountError });
+      }
+      const discount = requestedDiscount ?? null;
+
       const [client, services] = await Promise.all([
         Client.findOne({ where: { id: clientId, userId } }),
         loadServicesByIds(userId, serviceIds),
@@ -426,8 +468,20 @@ class AppointmentController {
         return res.status(400).json({ error: 'A duracao total dos servicos deve ser maior que zero.' });
       }
 
-      const parsedEndAt = new Date(parsedStartAt.getTime() + totals.estimatedTime * 60 * 1000);
-      const appointmentDepositAmount = parsedDepositAmount ?? calculateDefaultDepositAmount(totals.price);
+      if (discountExceedsSubtotal(totals.price, discount)) {
+        return res.status(400).json({ error: 'O desconto nao pode ser maior que o valor dos servicos.' });
+      }
+
+      const total = calculateDiscountedTotal(totals.price, discount);
+      const parsedEndAt = calculateEndAt(parsedStartAt, durationMinutes ?? totals.estimatedTime);
+      // Em centavos, como o Postgres grava: validar 66,665 e gravar 66,67 deixaria
+      // o agendamento ineditavel na proxima edicao.
+      const appointmentDepositAmount = roundCurrency(parsedDepositAmount ?? calculateDefaultDepositAmount(total));
+
+      if (discount && toCents(appointmentDepositAmount) > toCents(total)) {
+        return res.status(400).json({ error: 'O sinal nao pode ser maior que o total com desconto.' });
+      }
+
       const allowConflict = req.body.allowConflict === true;
 
       const conflict = await findConflict({
@@ -449,6 +503,9 @@ class AppointmentController {
           serviceId: services[0].id,
           startAt: parsedStartAt,
           endAt: parsedEndAt,
+          durationMinutes,
+          discountType: discount?.type ?? null,
+          discountValue: discount?.value ?? null,
           price: totals.price,
           depositAmount: appointmentDepositAmount,
           status: 'scheduled',
@@ -504,6 +561,28 @@ class AppointmentController {
         return res.status(400).json({ error: 'depositAmount invalido.' });
       }
 
+      // Em centavos, como o Postgres grava (ver createAppointment).
+      const depositAmount = roundCurrency(parsedDepositAmount);
+
+      // Ausente preserva o ajuste: editar so a observacao nao pode devolver o
+      // atendimento a duracao padrao. `null` explicito e que volta ao padrao.
+      const durationMinutes = req.body.durationMinutes !== undefined
+        ? req.body.durationMinutes
+        : (appointment.durationMinutes ?? null);
+
+      if (!isValidDurationMinutes(durationMinutes)) {
+        return res.status(400).json({ error: `durationMinutes invalido. Use minutos inteiros entre 1 e ${MAX_DURATION_MINUTES}.` });
+      }
+
+      // Mesma regra da duracao: ausente preserva o desconto, `null` remove.
+      const { discount: requestedDiscount, error: discountError } = parseDiscountInput(req.body.discount);
+      if (discountError) {
+        return res.status(400).json({ error: discountError });
+      }
+      const discount = requestedDiscount === undefined
+        ? getStoredDiscount(appointment)
+        : requestedDiscount;
+
       const snapshots = await loadAppointmentServiceSnapshots(appointment.id);
       const currentServiceIds = snapshots.size > 0
         ? [...snapshots.keys()]
@@ -537,7 +616,18 @@ class AppointmentController {
         return res.status(400).json({ error: 'A duracao total dos servicos deve ser maior que zero.' });
       }
 
-      const nextEndAt = new Date(nextStartAt.getTime() + totals.estimatedTime * 60 * 1000);
+      // Com o preco de hoje ou outros servicos, o % acompanha a soma nova. O
+      // desconto em R$ fica como esta, e se passar da soma a edicao e recusada
+      // em vez de gerar total negativo.
+      if (discountExceedsSubtotal(totals.price, discount)) {
+        return res.status(400).json({ error: 'O desconto nao pode ser maior que o valor dos servicos.' });
+      }
+
+      if (discount && toCents(depositAmount) > toCents(calculateDiscountedTotal(totals.price, discount))) {
+        return res.status(400).json({ error: 'O sinal nao pode ser maior que o total com desconto.' });
+      }
+
+      const nextEndAt = calculateEndAt(nextStartAt, durationMinutes ?? totals.estimatedTime);
       const allowConflict = req.body.allowConflict === true;
 
       const conflict = await findConflict({
@@ -559,8 +649,11 @@ class AppointmentController {
           serviceId: services[0].id,
           startAt: nextStartAt,
           endAt: nextEndAt,
+          durationMinutes,
+          discountType: discount?.type ?? null,
+          discountValue: discount?.value ?? null,
           price: totals.price,
-          depositAmount: parsedDepositAmount,
+          depositAmount,
           notes: req.body.notes !== undefined ? req.body.notes : appointment.notes,
           googleSyncStatus,
           syncError: null,
