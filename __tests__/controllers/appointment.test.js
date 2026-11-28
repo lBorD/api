@@ -861,6 +861,34 @@ describe('AppointmentController', () => {
       expect(response.body.total).toBe(84.99);
     });
 
+    it('meio centavo exato arredonda para cima', async () => {
+      configureFindAllMocks({ snapshotRows: [], catalogServices: [{ ...service, price: 7.5 }] });
+      configureFindOneMocks(loadedWithDiscount('percent', '17.40', { price: 7.5 }));
+
+      const response = await request(app)
+        .post('/appointments')
+        .send({ ...createPayload, depositAmount: 0, discount: { type: 'percent', value: 17.4 } })
+        .expect(201);
+
+      // 17,4% de R$ 7,50 = R$ 1,305. Em ponto flutuante a conta dava R$ 1,30.
+      expect(response.body.discount.amount).toBe(1.31);
+      expect(response.body.total).toBe(6.19);
+    });
+
+    it('grava o sinal ja em centavos, o mesmo valor que validou', async () => {
+      configureFindOneMocks(loadedWithDiscount('percent', '10.00'));
+
+      await request(app)
+        .post('/appointments')
+        .send({ ...createPayload, depositAmount: '33.333', discount: { type: 'percent', value: 10 } })
+        .expect(201);
+
+      expect(Appointment.create).toHaveBeenCalledWith(
+        expect.objectContaining({ depositAmount: 33.33 }),
+        expect.any(Object),
+      );
+    });
+
     it('sinal padrao sai do total com desconto', async () => {
       configureFindOneMocks(loadedWithDiscount('percent', '10.00'));
 
@@ -894,6 +922,8 @@ describe('AppointmentController', () => {
       ['percentual acima de 100', { type: 'percent', value: 101 }],
       ['valor que nao e numero', { type: 'amount', value: 'dez' }],
       ['formato invalido', 'dez por cento'],
+      ['texto hexadecimal', { type: 'amount', value: '0x10' }],
+      ['notacao cientifica', { type: 'percent', value: '1e2' }],
     ])('recusa desconto invalido (%s)', async (_label, discount) => {
       configureFindOneMocks(loadedWithDiscount(null, null));
 

@@ -4,6 +4,8 @@
 export const DISCOUNT_TYPES = ['amount', 'percent'];
 export const MAX_DISCOUNT_PERCENT = 100;
 
+const DECIMAL_TEXT = /^\d+(?:[.,]\d+)?$/;
+
 export const toCents = (value) => Math.round(Number(value || 0) * 100);
 
 const fromCents = (cents) => cents / 100;
@@ -31,8 +33,15 @@ export const parseDiscountInput = (input) => {
     return { error: 'Tipo de desconto invalido. Use amount ou percent.' };
   }
 
-  const rawValue = typeof input.value === 'string' ? input.value.replace(',', '.') : input.value;
-  const value = typeof rawValue === 'number' || typeof rawValue === 'string' ? Number(rawValue) : NaN;
+  // Texto so como numero decimal simples ("12", "12,5"): Number() sozinho
+  // aceitaria "0x10" como 16 e "1e2" como 100.
+  const textValue = typeof input.value === 'string' ? input.value.trim() : null;
+  let value = NaN;
+  if (typeof input.value === 'number') {
+    value = input.value;
+  } else if (textValue !== null && DECIMAL_TEXT.test(textValue)) {
+    value = Number(textValue.replace(',', '.'));
+  }
 
   if (!Number.isFinite(value) || toCents(value) <= 0) {
     return { error: 'O valor do desconto deve ser maior que zero.' };
@@ -58,14 +67,16 @@ export const getStoredDiscount = (appointment) => {
 };
 
 // Uma unica regra de arredondamento: o percentual e aplicado em centavos e
-// arredondado para o centavo mais proximo.
+// arredondado para o centavo mais proximo. O percentual entra em centesimos de
+// ponto (17,4% = 1740) para a conta ficar toda em inteiros; em ponto flutuante,
+// um meio centavo exato (R$ 7,50 com 17,4%) arredondava para baixo.
 export const calculateDiscountAmount = (subtotal, discount) => {
   if (!discount) {
     return 0;
   }
 
   const discountCents = discount.type === 'percent'
-    ? Math.round((toCents(subtotal) * discount.value) / 100)
+    ? Math.round((toCents(subtotal) * toCents(discount.value)) / 10000)
     : toCents(discount.value);
 
   return fromCents(discountCents);

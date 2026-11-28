@@ -474,7 +474,9 @@ class AppointmentController {
 
       const total = calculateDiscountedTotal(totals.price, discount);
       const parsedEndAt = calculateEndAt(parsedStartAt, durationMinutes ?? totals.estimatedTime);
-      const appointmentDepositAmount = parsedDepositAmount ?? calculateDefaultDepositAmount(total);
+      // Em centavos, como o Postgres grava: validar 66,665 e gravar 66,67 deixaria
+      // o agendamento ineditavel na proxima edicao.
+      const appointmentDepositAmount = roundCurrency(parsedDepositAmount ?? calculateDefaultDepositAmount(total));
 
       if (discount && toCents(appointmentDepositAmount) > toCents(total)) {
         return res.status(400).json({ error: 'O sinal nao pode ser maior que o total com desconto.' });
@@ -559,6 +561,9 @@ class AppointmentController {
         return res.status(400).json({ error: 'depositAmount invalido.' });
       }
 
+      // Em centavos, como o Postgres grava (ver createAppointment).
+      const depositAmount = roundCurrency(parsedDepositAmount);
+
       // Ausente preserva o ajuste: editar so a observacao nao pode devolver o
       // atendimento a duracao padrao. `null` explicito e que volta ao padrao.
       const durationMinutes = req.body.durationMinutes !== undefined
@@ -618,7 +623,7 @@ class AppointmentController {
         return res.status(400).json({ error: 'O desconto nao pode ser maior que o valor dos servicos.' });
       }
 
-      if (discount && toCents(parsedDepositAmount) > toCents(calculateDiscountedTotal(totals.price, discount))) {
+      if (discount && toCents(depositAmount) > toCents(calculateDiscountedTotal(totals.price, discount))) {
         return res.status(400).json({ error: 'O sinal nao pode ser maior que o total com desconto.' });
       }
 
@@ -648,7 +653,7 @@ class AppointmentController {
           discountType: discount?.type ?? null,
           discountValue: discount?.value ?? null,
           price: totals.price,
-          depositAmount: parsedDepositAmount,
+          depositAmount,
           notes: req.body.notes !== undefined ? req.body.notes : appointment.notes,
           googleSyncStatus,
           syncError: null,
