@@ -31,14 +31,37 @@ describe('AccountController', () => {
     jest.clearAllMocks();
   });
 
-  it('conta sem preferencias salvas devolve os recursos desligados', async () => {
+  it('conta sem preferencias salvas devolve os recursos desligados e a regua ligada', async () => {
     User.findByPk.mockResolvedValue(buildAccount({}));
 
     const response = await request(buildApp(OWNER))
       .get('/account/settings')
       .expect(200);
 
-    expect(response.body).toEqual({ discountEnabled: false, flexibleDurationEnabled: false });
+    expect(response.body).toEqual({
+      discountEnabled: false,
+      flexibleDurationEnabled: false,
+      durationRulerEnabled: true,
+    });
+  });
+
+  it('dona escolhe ajustar a duracao so digitando', async () => {
+    const account = buildAccount({ flexibleDurationEnabled: true });
+    User.findByPk.mockResolvedValue(account);
+
+    const response = await request(buildApp(OWNER))
+      .patch('/account/settings')
+      .send({ durationRulerEnabled: false })
+      .expect(200);
+
+    expect(account.update).toHaveBeenCalledWith({
+      settings: { flexibleDurationEnabled: true, durationRulerEnabled: false },
+    });
+    expect(response.body).toEqual({
+      discountEnabled: false,
+      flexibleDurationEnabled: true,
+      durationRulerEnabled: false,
+    });
   });
 
   it('funcionaria le as preferencias da conta da dona', async () => {
@@ -49,17 +72,29 @@ describe('AccountController', () => {
       .expect(200);
 
     expect(User.findByPk).toHaveBeenCalledWith(1);
-    expect(response.body).toEqual({ discountEnabled: true, flexibleDurationEnabled: false });
+    expect(response.body).toEqual({
+      discountEnabled: true,
+      flexibleDurationEnabled: false,
+      durationRulerEnabled: true,
+    });
   });
 
   it('valor invalido salvo cai no padrao e chave desconhecida nao vaza', async () => {
-    User.findByPk.mockResolvedValue(buildAccount({ discountEnabled: 'sim', legado: true }));
+    User.findByPk.mockResolvedValue(buildAccount({
+      discountEnabled: 'sim',
+      durationRulerEnabled: 'nao',
+      legado: true,
+    }));
 
     const response = await request(buildApp(OWNER))
       .get('/account/settings')
       .expect(200);
 
-    expect(response.body).toEqual({ discountEnabled: false, flexibleDurationEnabled: false });
+    expect(response.body).toEqual({
+      discountEnabled: false,
+      flexibleDurationEnabled: false,
+      durationRulerEnabled: true,
+    });
   });
 
   it('dona liga um recurso e as outras preferencias ficam como estavam', async () => {
@@ -74,7 +109,11 @@ describe('AccountController', () => {
     expect(account.update).toHaveBeenCalledWith({
       settings: { flexibleDurationEnabled: true, legado: 'x', discountEnabled: true },
     });
-    expect(response.body).toEqual({ discountEnabled: true, flexibleDurationEnabled: true });
+    expect(response.body).toEqual({
+      discountEnabled: true,
+      flexibleDurationEnabled: true,
+      durationRulerEnabled: true,
+    });
   });
 
   it('dona desliga um recurso', async () => {

@@ -1,9 +1,12 @@
 // Recursos opcionais da conta. A dona liga ou desliga cada um em Configuracoes,
-// e a funcionaria segue o que ela definiu. Chave ausente no banco = desligado,
-// entao um recurso novo nasce desligado para todas as contas.
+// e a funcionaria segue o que ela definiu. Chave ausente no banco = o padrao
+// abaixo: recurso novo nasce desligado para todas as contas.
 export const ACCOUNT_SETTINGS_DEFAULTS = Object.freeze({
   discountEnabled: false,
   flexibleDurationEnabled: false,
+  // Como ajustar a duracao: true = digitar + regua, false = so digitar. Nasce
+  // ligada porque e o que ja estava publicado; so vale com a duracao flexivel.
+  durationRulerEnabled: true,
 });
 
 const KNOWN_KEYS = Object.keys(ACCOUNT_SETTINGS_DEFAULTS);
