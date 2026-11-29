@@ -43,6 +43,17 @@ describe('jsonErrorHandler', () => {
     expect(response.body).toEqual({ message: 'Requisição grande demais.' });
   });
 
+  it('mantem o status de outros erros do cliente, sem pilha no log', async () => {
+    const response = await request(buildApp())
+      .post('/echo')
+      .set('Content-Type', 'application/json; charset=latin1')
+      .send('{"a":1}')
+      .expect(415);
+
+    expect(response.body).toEqual({ message: 'Requisição inválida.' });
+    expect(console.error).not.toHaveBeenCalled();
+  });
+
   it('responde 500 generico para erro inesperado', async () => {
     const response = await request(buildApp())
       .get('/boom')

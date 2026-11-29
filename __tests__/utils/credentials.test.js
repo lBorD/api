@@ -28,9 +28,9 @@ describe('credenciais', () => {
 
     it('recusa acima de 72 bytes, que o bcrypt cortaria sem avisar', () => {
       expect(getPasswordError('ab'.repeat(36))).toBeNull();
-      expect(getPasswordError(`${'ab'.repeat(36)}c`)).toBe('A senha deve ter no máximo 72 caracteres.');
+      expect(getPasswordError(`${'ab'.repeat(36)}c`)).toBe('A senha deve ter no máximo 72 caracteres (letras com acento contam como 2).');
       // "ç" e "é" ocupam 2 bytes cada: 37 caracteres ja passam de 72 bytes.
-      expect(getPasswordError(`${'çé'.repeat(18)}ç`)).toBe('A senha deve ter no máximo 72 caracteres.');
+      expect(getPasswordError(`${'çé'.repeat(18)}ç`)).toBe('A senha deve ter no máximo 72 caracteres (letras com acento contam como 2).');
     });
 
     it.each(['12345678', 'senha123', 'SENHA123', 'Password1', 'aaaaaaaa', '11111111'])(

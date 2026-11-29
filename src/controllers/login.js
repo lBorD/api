@@ -12,18 +12,25 @@ const generateToken = (user) => {
   return jwt.sign(buildTokenPayload(user), process.env.JWT_SECRET, { expiresIn: '12h' });
 };
 
-// Hash de uma senha aleatoria, com o mesmo custo das senhas reais. Quando o
-// e-mail nao existe, o login compara contra ele para gastar o mesmo tempo do
-// caminho com conta, e o tempo de resposta tambem nao revela a conta.
-let dummyHashPromise = null;
-const getDummyHash = () => {
-  if (!dummyHashPromise) {
-    const rounds = parseInt(process.env.SALT_ROUNDS, 10) || 10;
-    dummyHashPromise = bcrypt.hash(crypto.randomBytes(24).toString('hex'), rounds);
-  }
-
-  return dummyHashPromise;
-};
+// Quando o e-mail nao existe, o login compara a senha contra um hash qualquer
+// para gastar o mesmo tempo do caminho com conta: o tempo de resposta tambem nao
+// revela a conta. Comeca com um hash fixo (custo 10) e, assim que o modulo
+// carrega, troca por um com o custo real (SALT_ROUNDS). Se esse calculo falhar,
+// fica o fixo: o login nunca depende dele para responder.
+let dummyHash = '$2b$10$3ZHEiDAia9tU219AG5EeQu/mw1m29te64SJJR5Lbv8vcp5G9ipwKO';
+Promise.resolve()
+  .then(() => bcrypt.hash(
+    crypto.randomBytes(24).toString('hex'),
+    parseInt(process.env.SALT_ROUNDS, 10) || 10,
+  ))
+  .then((hash) => {
+    if (typeof hash === 'string') {
+      dummyHash = hash;
+    }
+  })
+  .catch((error) => {
+    console.error('Não foi possível preparar o hash de comparação do login:', error);
+  });
 
 const login = async (req, res) => {
   const { email, password } = req.body || {};
@@ -35,7 +42,7 @@ const login = async (req, res) => {
   try {
     const user = await User.findOne({ where: { email: email.trim() } });
     if (!user) {
-      await bcrypt.compare(password, await getDummyHash());
+      await bcrypt.compare(password, dummyHash);
       return res.status(400).json({ message: INVALID_CREDENTIALS_MESSAGE });
     }
 

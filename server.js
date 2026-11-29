@@ -4,6 +4,7 @@ import cors from 'cors';
 import helmet from 'helmet';
 import sequelize from './src/config/db.js';
 import { jsonErrorHandler } from './src/middlewares/errorHandler.js';
+import { getTrustProxyHops } from './src/config/proxy.js';
 import {
   authRoutes,
   clientRoutes,
@@ -19,9 +20,10 @@ import {
 
 const app = express();
 // O Render fica na frente da API e acrescenta o IP de quem chamou no fim do
-// X-Forwarded-For. Confiar em 1 salto faz `req.ip` ser esse IP, e nao o do proxy,
-// para o limite de tentativas contar por pessoa (api#63).
-app.set('trust proxy', 1);
+// X-Forwarded-For. Confiar no numero certo de saltos faz `req.ip` ser esse IP, e
+// nao o do proxy, para o limite de tentativas contar por pessoa (api#63). O
+// `/status` mostra o `clientIp` para conferir; ver src/config/proxy.js.
+app.set('trust proxy', getTrustProxyHops());
 app.use(helmet());
 app.use(express.json());
 app.use(cors());

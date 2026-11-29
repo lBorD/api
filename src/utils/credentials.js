@@ -69,7 +69,7 @@ export const getPasswordError = (value) => {
   }
 
   if (Buffer.byteLength(value, 'utf8') > MAX_PASSWORD_BYTES) {
-    return `A senha deve ter no máximo ${MAX_PASSWORD_BYTES} caracteres.`;
+    return `A senha deve ter no máximo ${MAX_PASSWORD_BYTES} caracteres (letras com acento contam como 2).`;
   }
 
   if (COMMON_PASSWORDS.has(value.toLowerCase()) || SINGLE_CHARACTER.test(value)) {

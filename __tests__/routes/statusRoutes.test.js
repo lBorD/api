@@ -21,6 +21,20 @@ describe('Status Routes', () => {
     expect(response.body.database.status).toBe('ok');
   });
 
+  it('mostra a quem chamou o proprio IP, como a API o enxerga atras do proxy', async () => {
+    const proxied = express();
+    proxied.set('trust proxy', 1);
+    proxied.use('/status', statusRoutes);
+
+    const response = await request(proxied)
+      .get('/status')
+      .set('Accept', 'application/json')
+      .set('X-Forwarded-For', '10.0.0.1, 203.0.113.5')
+      .expect(200);
+
+    expect(response.body.clientIp).toBe('203.0.113.5');
+  });
+
   it('entrega pagina html quando o navegador pede', async () => {
     const response = await request(app)
       .get('/status')
