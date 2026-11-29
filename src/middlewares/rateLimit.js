@@ -8,7 +8,7 @@ import { MemoryStore, ipKeyGenerator, rateLimit } from 'express-rate-limit';
 // No login, tres limites somam forcas:
 // - conta + IP (apertado): quem erra a senha a partir de uma rede para logo;
 // - IP (medio): uma rede testando muitas contas;
-// - conta (folgado, em 1 h): muitas redes atacando a mesma conta.
+// - conta (folgado, 100 em 1 h): muitas redes atacando a mesma conta.
 // O apertado e por conta + IP para que alguem que sabe o e-mail da dona nao
 // consiga travar o acesso dela so errando a senha de outra rede.
 //
@@ -22,7 +22,10 @@ const ONE_HOUR = 60 * 60 * 1000;
 
 export const LOGIN_FAILURES_PER_ACCOUNT_AND_IP = 10;
 export const LOGIN_FAILURES_PER_IP = 30;
-export const LOGIN_FAILURES_PER_ACCOUNT = 50;
+// Folgado de proposito: e a defesa contra muitas redes atacando a mesma conta,
+// mas tambem e o unico limite que um terceiro consegue usar para travar a dona
+// (precisa de ~10 redes em 1 h). Mais apertado, travar fica facil demais.
+export const LOGIN_FAILURES_PER_ACCOUNT = 100;
 export const REGISTRATIONS_PER_IP = 10;
 
 const TOO_MANY_LOGIN_ATTEMPTS = 'Muitas tentativas de login. Aguarde alguns minutos e tente de novo.';
