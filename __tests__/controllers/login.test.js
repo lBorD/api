@@ -9,6 +9,8 @@ const app = express();
 app.use(express.json());
 app.post('/login', login);
 
+const INVALID = { message: 'E-mail ou senha incorretos.' };
+
 describe('Login Controller', () => {
   beforeEach(() => {
     jest.clearAllMocks();
@@ -56,6 +58,18 @@ describe('Login Controller', () => {
           role: 'owner',
         },
       });
+    });
+
+    it('apara espacos do e-mail antes de procurar a conta', async () => {
+      User.findOne.mockResolvedValue({ id: 1, email: 'test@example.com', password: 'hashedPassword' });
+      bcrypt.compare.mockResolvedValue(true);
+
+      await request(app)
+        .post('/login')
+        .send({ email: ' test@example.com ', password: 'password123' })
+        .expect(200);
+
+      expect(User.findOne).toHaveBeenCalledWith({ where: { email: 'test@example.com' } });
     });
 
     it('deve emitir token da funcionaria apontando para a conta da dona', async () => {
@@ -108,31 +122,32 @@ describe('Login Controller', () => {
       expect(jwt.sign).not.toHaveBeenCalled();
     });
 
-    it('deve retornar erro quando email não for encontrado', async () => {
-      const loginData = {
-        email: 'nonexistent@example.com',
-        password: 'password123'
-      };
-
+    it('e-mail que nao existe recebe a mesma resposta da senha errada', async () => {
       User.findOne.mockResolvedValue(null);
 
       const response = await request(app)
         .post('/login')
-        .send(loginData)
+        .send({ email: 'nonexistent@example.com', password: 'password123' })
         .expect(400);
 
-      expect(response.body).toEqual({
-        message: 'Email não encontrado em nossa base de dados.'
-      });
-      expect(User.findOne).toHaveBeenCalledWith({ where: { email: loginData.email } });
+      expect(response.body).toEqual(INVALID);
+      expect(User.findOne).toHaveBeenCalledWith({ where: { email: 'nonexistent@example.com' } });
     });
 
-    it('deve retornar erro quando senha estiver incorreta', async () => {
-      const loginData = {
-        email: 'test@example.com',
-        password: 'wrongpassword'
-      };
+    it('compara a senha mesmo sem conta, para o tempo nao revelar o e-mail', async () => {
+      User.findOne.mockResolvedValue(null);
 
+      await request(app)
+        .post('/login')
+        .send({ email: 'nonexistent@example.com', password: 'password123' })
+        .expect(400);
+
+      expect(bcrypt.compare).toHaveBeenCalledTimes(1);
+      expect(bcrypt.compare).toHaveBeenCalledWith('password123', expect.any(String));
+      expect(jwt.sign).not.toHaveBeenCalled();
+    });
+
+    it('senha errada recebe a mesma resposta do e-mail que nao existe', async () => {
       const mockUser = {
         id: 1,
         email: 'test@example.com',
@@ -144,33 +159,40 @@ describe('Login Controller', () => {
 
       const response = await request(app)
         .post('/login')
-        .send(loginData)
+        .send({ email: 'test@example.com', password: 'wrongpassword' })
         .expect(400);
 
-      expect(response.body).toEqual({
-        message: 'Senha incorreta.'
-      });
-      expect(bcrypt.compare).toHaveBeenCalledWith(loginData.password, mockUser.password);
+      expect(response.body).toEqual(INVALID);
+      expect(bcrypt.compare).toHaveBeenCalledWith('wrongpassword', mockUser.password);
     });
 
-    it('deve retornar erro 500 quando ocorrer erro interno', async () => {
-      const loginData = {
-        email: 'test@example.com',
-        password: 'password123'
-      };
+    it.each([
+      ['sem corpo', undefined],
+      ['e-mail vazio', { email: '  ', password: 'password123' }],
+      ['senha vazia', { email: 'test@example.com', password: '' }],
+      ['e-mail que nao e texto', { email: { $gt: '' }, password: 'password123' }],
+      ['senha que nao e texto', { email: 'test@example.com', password: ['a'] }],
+    ])('recusa %s sem consultar o banco', async (_case, body) => {
+      const response = await request(app)
+        .post('/login')
+        .send(body)
+        .expect(400);
 
-      const error = new Error('Erro de banco de dados');
-      User.findOne.mockRejectedValue(error);
+      expect(response.body).toEqual(INVALID);
+      expect(User.findOne).not.toHaveBeenCalled();
+    });
+
+    it('deve retornar 500 sem detalhes internos quando ocorrer erro', async () => {
+      jest.spyOn(console, 'error').mockImplementation(() => {});
+      User.findOne.mockRejectedValue(new Error('Erro de banco de dados'));
 
       const response = await request(app)
         .post('/login')
-        .send(loginData)
+        .send({ email: 'test@example.com', password: 'password123' })
         .expect(500);
 
-      expect(response.body).toEqual({
-        message: 'Erro no servidor',
-        error: {}
-      });
+      expect(response.body).toEqual({ message: 'Erro no servidor.' });
+      console.error.mockRestore();
     });
   });
-}); 
+});

@@ -1,8 +1,9 @@
 import express from 'express';
 import login from '../controllers/login.js';
+import { loginAccountLimiter, loginIpLimiter } from '../middlewares/rateLimit.js';
 
 const router = express.Router();
 
-router.post('/login', login);
+router.post('/login', loginIpLimiter, loginAccountLimiter, login);
 
 export default router;

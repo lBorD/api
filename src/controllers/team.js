@@ -1,14 +1,8 @@
 import User from '../models/User.js';
 import { ROLE_STAFF, getDisplayName } from '../utils/account.js';
+import { getPasswordError, isValidEmail, normalizeEmail } from '../utils/credentials.js';
 
-const MIN_PASSWORD_LENGTH = 6;
-const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-
-// Sem baixar a caixa: o login compara o e-mail exatamente como foi gravado.
-const normalizeEmail = (value) => (typeof value === 'string' ? value.trim() : '');
 const normalizeName = (value) => (typeof value === 'string' ? value.trim() : '');
-
-const isValidPassword = (value) => typeof value === 'string' && value.length >= MIN_PASSWORD_LENGTH;
 
 const toMemberPayload = (member) => ({
   id: member.id,
@@ -47,12 +41,13 @@ class TeamController {
         return res.status(400).json({ error: 'Informe o nome.' });
       }
 
-      if (!EMAIL_PATTERN.test(email)) {
+      if (!isValidEmail(email)) {
         return res.status(400).json({ error: 'E-mail inválido.' });
       }
 
-      if (!isValidPassword(password)) {
-        return res.status(400).json({ error: `A senha deve ter ao menos ${MIN_PASSWORD_LENGTH} caracteres.` });
+      const passwordError = getPasswordError(password);
+      if (passwordError) {
+        return res.status(400).json({ error: passwordError });
       }
 
       const existing = await User.findOne({ where: { email } });
@@ -103,8 +98,9 @@ class TeamController {
       }
 
       if (req.body.password !== undefined) {
-        if (!isValidPassword(req.body.password)) {
-          return res.status(400).json({ error: `A senha deve ter ao menos ${MIN_PASSWORD_LENGTH} caracteres.` });
+        const passwordError = getPasswordError(req.body.password);
+        if (passwordError) {
+          return res.status(400).json({ error: passwordError });
         }
         changes.password = req.body.password;
       }

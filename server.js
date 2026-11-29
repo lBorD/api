@@ -1,7 +1,9 @@
 ﻿import 'dotenv/config';
 import express from 'express';
 import cors from 'cors';
+import helmet from 'helmet';
 import sequelize from './src/config/db.js';
+import { jsonErrorHandler } from './src/middlewares/errorHandler.js';
 import {
   authRoutes,
   clientRoutes,
@@ -16,6 +18,11 @@ import {
 } from './src/routes/index.js';
 
 const app = express();
+// O Render fica na frente da API e acrescenta o IP de quem chamou no fim do
+// X-Forwarded-For. Confiar em 1 salto faz `req.ip` ser esse IP, e nao o do proxy,
+// para o limite de tentativas contar por pessoa (api#63).
+app.set('trust proxy', 1);
+app.use(helmet());
 app.use(express.json());
 app.use(cors());
 
@@ -51,6 +58,9 @@ app.use('/health', healthRoutes);
 app.use('/status', statusRoutes);
 app.use('/team', teamRoutes);
 app.use('/account', accountRoutes);
+
+// Por ultimo: todo erro que escapar das rotas responde em JSON, sem pilha.
+app.use(jsonErrorHandler);
 
 const port = process.env.PORT || 3000;
 
