@@ -59,13 +59,13 @@ describe('TeamController', () => {
 
     const response = await request(app)
       .post('/team/members')
-      .send({ name: ' Maria ', email: ' maria@estudio.com ', password: 'senha123' })
+      .send({ name: ' Maria ', email: ' maria@estudio.com ', password: 'cilios2026' })
       .expect(201);
 
     expect(User.create).toHaveBeenCalledWith({
       username: 'maria@estudio.com',
       email: 'maria@estudio.com',
-      password: 'senha123',
+      password: 'cilios2026',
       name: 'Maria',
       role: 'staff',
       accountOwnerId: 1,
@@ -80,16 +80,18 @@ describe('TeamController', () => {
 
     await request(app)
       .post('/team/members')
-      .send({ name: 'Maria', email: 'maria@estudio.com', password: 'senha123' })
+      .send({ name: 'Maria', email: 'maria@estudio.com', password: 'cilios2026' })
       .expect(409);
 
     expect(User.create).not.toHaveBeenCalled();
   });
 
   it.each([
-    [{ email: 'maria@estudio.com', password: 'senha123' }],
-    [{ name: 'Maria', email: 'invalido', password: 'senha123' }],
+    [{ email: 'maria@estudio.com', password: 'cilios2026' }],
+    [{ name: 'Maria', email: 'invalido', password: 'cilios2026' }],
     [{ name: 'Maria', email: 'maria@estudio.com', password: '123' }],
+    [{ name: 'Maria', email: 'maria@estudio.com', password: 'senha123' }],
+    [{ name: 'Maria', email: 'maria@estudio.com', password: '1234567' }],
   ])('recusa cadastro invalido %j', async (body) => {
     await request(app)
       .post('/team/members')
@@ -125,6 +127,19 @@ describe('TeamController', () => {
       .expect(200);
 
     expect(member.update).toHaveBeenCalledWith({ password: 'novaSenha' });
+  });
+
+  it('recusa redefinir para senha facil de adivinhar', async () => {
+    const member = buildMember();
+    User.findOne.mockResolvedValue(member);
+
+    const response = await request(app)
+      .patch('/team/members/7')
+      .send({ password: '12345678' })
+      .expect(400);
+
+    expect(response.body.error).toBe('Essa senha é muito fácil de adivinhar. Escolha outra.');
+    expect(member.update).not.toHaveBeenCalled();
   });
 
   it('nao encontra funcionaria de outra conta', async () => {

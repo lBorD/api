@@ -24,7 +24,10 @@ router.get('/', async (req, res) => {
     return res.status(httpStatus).send(renderStatusPage(status));
   }
 
-  return res.status(httpStatus).json(status);
+  // `clientIp` e o IP de quem chamou, como a API o enxerga. Nao vaza nada (cada
+  // um so ve o proprio IP) e serve para conferir o `trust proxy` depois de um
+  // deploy: tem de ser o seu IP publico, nao o de um proxy (api#63).
+  return res.status(httpStatus).json({ ...status, clientIp: req.ip });
 });
 
 export default router;
