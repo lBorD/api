@@ -20,8 +20,8 @@ import {
 
 const app = express();
 // O Render fica na frente da API e acrescenta o IP de quem chamou no fim do
-// X-Forwarded-For. Confiar no numero certo de saltos faz `req.ip` ser esse IP, e
-// nao o do proxy, para o limite de tentativas contar por pessoa (api#63). O
+// X-Forwarded-For. Confiar no numero certo de saltos (3 no Render) faz `req.ip`
+// ser esse IP, e nao o de um proxy, para o limite contar por pessoa (api#63). O
 // `/status` mostra o `clientIp` para conferir; ver src/config/proxy.js.
 app.set('trust proxy', getTrustProxyHops());
 app.use(helmet());
