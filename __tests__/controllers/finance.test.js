@@ -187,6 +187,7 @@ describe('FinanceController.getMonthlySummary', () => {
     ['formato de data completa', '?from=2026-01-01&to=2026-12-31'],
     ['inicio depois do fim', '?from=2026-05&to=2026-04'],
     ['mais de 36 meses', '?from=2024-01&to=2027-01'],
+    ['ano sem sentido', '?from=0050-01&to=0050-12'],
   ])('recusa intervalo invalido (%s)', async (_label, query) => {
     mockQueries({});
 

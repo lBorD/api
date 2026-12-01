@@ -23,6 +23,21 @@ describe('zonedMonth', () => {
       .toBe('2026-01-01T00:00:00.000Z');
   });
 
+  it('horario de verao que pula a meia-noite do dia 1 nao joga o mes para tras', () => {
+    // Em 1949-12 e 1966-11 o relogio de Sao Paulo pulou de 00h para 01h no dia 1.
+    ['1949-12', '1966-11'].forEach((key) => {
+      const [year, month] = key.split('-').map(Number);
+      const start = getMonthStart({ year, month });
+
+      expect(start.toISOString()).toBe(`${key}-01T03:00:00.000Z`);
+      expect(getMonthKeyOf(start)).toBe(key);
+      expect(getMonthKeyOf(new Date(start.getTime() - 1))).not.toBe(key);
+    });
+
+    // Fevereiro de 2019 ainda estava no horario de verao (UTC-2).
+    expect(getMonthStart({ year: 2019, month: 2 }).toISOString()).toBe('2019-02-01T02:00:00.000Z');
+  });
+
   it('31/12 as 22h em Sao Paulo ainda e dezembro', () => {
     expect(getMonthKeyOf('2026-01-01T01:00:00.000Z')).toBe('2025-12');
     expect(getMonthKeyOf('2026-01-01T02:59:59.999Z')).toBe('2025-12');
@@ -36,7 +51,7 @@ describe('zonedMonth', () => {
     expect(formatMonthKey({ year: 2026, month: 3 })).toBe('2026-03');
   });
 
-  it.each(['2026-13', '2026-00', '2026-1', '26-01', '2026/01', '', null, 202601])(
+  it.each(['2026-13', '2026-00', '2026-1', '26-01', '2026/01', '', null, 202601, '0050-01', '1999-12', '2101-01'])(
     'recusa mes invalido %j',
     (value) => {
       expect(parseMonthKey(value)).toBeNull();
