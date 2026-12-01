@@ -8,6 +8,7 @@ import healthRoutes from './healthRoutes.js';
 import statusRoutes from './statusRoutes.js';
 import teamRoutes from './teamRoutes.js';
 import accountRoutes from './accountRoutes.js';
+import financeRoutes from './financeRoutes.js';
 
 export {
   authRoutes,
@@ -20,4 +21,5 @@ export {
   statusRoutes,
   teamRoutes,
   accountRoutes,
+  financeRoutes,
 };
