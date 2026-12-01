@@ -1053,4 +1053,126 @@ describe('AppointmentController', () => {
       }));
     });
   });
+
+  describe('atendimento a domicilio', () => {
+    const createPayload = {
+      clientId: 1,
+      serviceIds: [service.id],
+      startAt: '2026-06-01T14:00:00.000Z',
+      depositAmount: 0,
+    };
+
+    beforeEach(() => {
+      Appointment.create.mockResolvedValue({ id: 10 });
+    });
+
+    it('cria no espaco quando o campo nao vem', async () => {
+      configureFindOneMocks({ ...buildLoadedAppointment(0), isHomeService: false });
+
+      const response = await request(app)
+        .post('/appointments')
+        .send(createPayload)
+        .expect(201);
+
+      expect(Appointment.create).toHaveBeenCalledWith(
+        expect.objectContaining({ isHomeService: false }),
+        expect.any(Object),
+      );
+      expect(response.body.isHomeService).toBe(false);
+    });
+
+    it('cria marcado como a domicilio', async () => {
+      configureFindOneMocks({ ...buildLoadedAppointment(0), isHomeService: true });
+
+      const response = await request(app)
+        .post('/appointments')
+        .send({ ...createPayload, isHomeService: true })
+        .expect(201);
+
+      expect(Appointment.create).toHaveBeenCalledWith(
+        expect.objectContaining({ isHomeService: true }),
+        expect.any(Object),
+      );
+      expect(response.body.isHomeService).toBe(true);
+    });
+
+    it.each([
+      ['texto', 'true'],
+      ['numero', 1],
+      ['nulo', null],
+    ])('recusa valor que nao e booleano ao criar (%s)', async (_label, value) => {
+      configureFindOneMocks(buildLoadedAppointment(0));
+
+      await request(app)
+        .post('/appointments')
+        .send({ ...createPayload, isHomeService: value })
+        .expect(400);
+
+      expect(Appointment.create).not.toHaveBeenCalled();
+    });
+
+    it('preserva a marcacao quando a edicao mexe so na observacao', async () => {
+      const appointment = configureUpdateMocks({
+        snapshotRows: [snapshotOfService],
+        catalogServices: [service],
+        stored: { isHomeService: true },
+      });
+
+      await request(app)
+        .patch('/appointments/10')
+        .send({ notes: 'Portao azul' })
+        .expect(200);
+
+      expect(appointment.update).toHaveBeenCalledWith(
+        expect.objectContaining({ isHomeService: true }),
+        expect.any(Object),
+      );
+    });
+
+    it('desmarca na edicao', async () => {
+      const appointment = configureUpdateMocks({
+        snapshotRows: [snapshotOfService],
+        catalogServices: [service],
+        stored: { isHomeService: true },
+      });
+
+      await request(app)
+        .patch('/appointments/10')
+        .send({ isHomeService: false })
+        .expect(200);
+
+      expect(appointment.update).toHaveBeenCalledWith(
+        expect.objectContaining({ isHomeService: false }),
+        expect.any(Object),
+      );
+    });
+
+    it('recusa valor que nao e booleano na edicao', async () => {
+      const appointment = configureUpdateMocks({
+        snapshotRows: [snapshotOfService],
+        catalogServices: [service],
+      });
+
+      await request(app)
+        .patch('/appointments/10')
+        .send({ isHomeService: 'sim' })
+        .expect(400);
+
+      expect(appointment.update).not.toHaveBeenCalled();
+    });
+
+    it('agendamento antigo, sem a coluna preenchida, sai como false na listagem', async () => {
+      Appointment.findAll.mockResolvedValue([
+        { ...buildLoadedAppointment(0), isHomeService: true },
+        { ...buildLoadedAppointment(0), id: 11 },
+      ]);
+
+      const response = await request(app)
+        .get('/appointments?from=2026-06-01T00:00:00.000Z&to=2026-06-02T00:00:00.000Z')
+        .expect(200);
+
+      expect(response.body[0].isHomeService).toBe(true);
+      expect(response.body[1].isHomeService).toBe(false);
+    });
+  });
 });

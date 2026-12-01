@@ -42,6 +42,7 @@ describe('AccountController', () => {
       discountEnabled: false,
       flexibleDurationEnabled: false,
       durationRulerEnabled: true,
+      homeServiceEnabled: false,
     });
   });
 
@@ -61,6 +62,7 @@ describe('AccountController', () => {
       discountEnabled: false,
       flexibleDurationEnabled: true,
       durationRulerEnabled: false,
+      homeServiceEnabled: false,
     });
   });
 
@@ -76,6 +78,7 @@ describe('AccountController', () => {
       discountEnabled: true,
       flexibleDurationEnabled: false,
       durationRulerEnabled: true,
+      homeServiceEnabled: false,
     });
   });
 
@@ -94,6 +97,7 @@ describe('AccountController', () => {
       discountEnabled: false,
       flexibleDurationEnabled: false,
       durationRulerEnabled: true,
+      homeServiceEnabled: false,
     });
   });
 
@@ -113,6 +117,7 @@ describe('AccountController', () => {
       discountEnabled: true,
       flexibleDurationEnabled: true,
       durationRulerEnabled: true,
+      homeServiceEnabled: false,
     });
   });
 
@@ -128,6 +133,22 @@ describe('AccountController', () => {
     expect(response.body.discountEnabled).toBe(false);
   });
 
+  it('dona liga o atendimento a domicilio', async () => {
+    const account = buildAccount({ discountEnabled: true });
+    User.findByPk.mockResolvedValue(account);
+
+    const response = await request(buildApp(OWNER))
+      .patch('/account/settings')
+      .send({ homeServiceEnabled: true })
+      .expect(200);
+
+    expect(account.update).toHaveBeenCalledWith({
+      settings: { discountEnabled: true, homeServiceEnabled: true },
+    });
+    expect(response.body.homeServiceEnabled).toBe(true);
+    expect(response.body.discountEnabled).toBe(true);
+  });
+
   it('funcionaria nao altera as preferencias', async () => {
     await request(buildApp(STAFF))
       .patch('/account/settings')
@@ -140,6 +161,7 @@ describe('AccountController', () => {
   it.each([
     [{ foo: true }],
     [{ discountEnabled: 'sim' }],
+    [{ homeServiceEnabled: 'true' }],
     [{ discountEnabled: true, foo: false }],
     [{}],
     [[true]],

@@ -165,6 +165,20 @@ const isValidDurationMinutes = (value) => (
   || (Number.isInteger(value) && value > 0 && value <= MAX_DURATION_MINUTES)
 );
 
+// `undefined` = nao enviado (no PATCH, preserva o atual). So aceita booleano:
+// "true" em texto ou 1 viram 400 em vez de marcar o atendimento por engano.
+const parseHomeServiceInput = (value) => {
+  if (value === undefined) {
+    return { isHomeService: undefined };
+  }
+
+  if (typeof value !== 'boolean') {
+    return { error: 'isHomeService deve ser verdadeiro ou falso.' };
+  }
+
+  return { isHomeService: value };
+};
+
 const calculateEndAt = (startAt, minutes) => new Date(startAt.getTime() + minutes * 60 * 1000);
 
 const calculateServicesTotals = (services) => services.reduce((totals, service) => ({
@@ -326,6 +340,7 @@ const toPayload = (appointment) => {
       ? Number(appointment.depositAmount)
       : 0,
     status: appointment.status,
+    isHomeService: appointment.isHomeService === true,
     archivedAt: appointment.archivedAt ? new Date(appointment.archivedAt).toISOString() : null,
     notes: appointment.notes || '',
     googleEventId: appointment.googleEventId || null,
@@ -450,6 +465,11 @@ class AppointmentController {
       }
       const discount = requestedDiscount ?? null;
 
+      const { isHomeService, error: homeServiceError } = parseHomeServiceInput(req.body.isHomeService);
+      if (homeServiceError) {
+        return res.status(400).json({ error: homeServiceError });
+      }
+
       const [client, services] = await Promise.all([
         Client.findOne({ where: { id: clientId, userId } }),
         loadServicesByIds(userId, serviceIds),
@@ -509,6 +529,7 @@ class AppointmentController {
           price: totals.price,
           depositAmount: appointmentDepositAmount,
           status: 'scheduled',
+          isHomeService: isHomeService ?? false,
           notes,
           source: 'app',
           googleSyncStatus,
@@ -583,6 +604,15 @@ class AppointmentController {
         ? getStoredDiscount(appointment)
         : requestedDiscount;
 
+      // Mesma regra: ausente preserva a marcacao de domicilio.
+      const { isHomeService: requestedHomeService, error: homeServiceError } = parseHomeServiceInput(
+        req.body.isHomeService,
+      );
+      if (homeServiceError) {
+        return res.status(400).json({ error: homeServiceError });
+      }
+      const isHomeService = requestedHomeService ?? (appointment.isHomeService === true);
+
       const snapshots = await loadAppointmentServiceSnapshots(appointment.id);
       const currentServiceIds = snapshots.size > 0
         ? [...snapshots.keys()]
@@ -654,6 +684,7 @@ class AppointmentController {
           discountValue: discount?.value ?? null,
           price: totals.price,
           depositAmount,
+          isHomeService,
           notes: req.body.notes !== undefined ? req.body.notes : appointment.notes,
           googleSyncStatus,
           syncError: null,
