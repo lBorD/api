@@ -56,6 +56,13 @@ const Appointment = sequelize.define('Appointment', {
     allowNull: false,
     defaultValue: 'scheduled',
   },
+  // Atendimento na casa da cliente (api#77). So aparece no app quando a dona
+  // liga o recurso `homeServiceEnabled`, mas o dado vale sempre.
+  isHomeService: {
+    type: DataTypes.BOOLEAN,
+    allowNull: false,
+    defaultValue: false,
+  },
   archivedAt: {
     type: DataTypes.DATE,
     allowNull: true,
