@@ -82,6 +82,7 @@ describe('googleCalendarSyncService', () => {
     expect(description).toContain('Sinal: R$ 60,00');
     expect(description).toContain('Falta pagar: R$ 140,00');
     expect(description).not.toContain('Desconto');
+    expect(description).not.toContain('domicilio');
     expect(appointment.update).toHaveBeenCalledWith(expect.objectContaining({
       googleCalendarId: 'primary',
       googleEventId: 'google-event-1',
@@ -152,6 +153,30 @@ describe('googleCalendarSyncService', () => {
     expect(description).toContain('Total: R$ 108,00');
     expect(description).toContain('Sinal: R$ 30,00');
     expect(description).toContain('Falta pagar: R$ 78,00');
+  });
+
+  it('avisa na descricao quando o atendimento e a domicilio', async () => {
+    const connection = assignableModel({
+      userId: 1,
+      provider: 'google',
+      enabled: true,
+      calendarId: 'primary',
+      accessTokenEncrypted: encryptToken('access-token'),
+      refreshTokenEncrypted: encryptToken('refresh-token'),
+      accessTokenExpiresAt: new Date(Date.now() + 3600 * 1000),
+    });
+    const appointment = buildAppointment({ isHomeService: true });
+
+    CalendarConnection.findOne.mockResolvedValue(connection);
+    global.fetch.mockResolvedValueOnce({
+      ok: true,
+      text: async () => JSON.stringify({ id: 'google-event-3' }),
+    });
+
+    await syncAppointmentToGoogle({ appointment, userId: 1, action: 'upsert' });
+
+    const eventPayload = JSON.parse(global.fetch.mock.calls[0][1].body);
+    expect(eventPayload.description).toContain('Servicos: Maquiagem\nLocal: a domicilio\nValor:');
   });
 
   it('marca disabled quando nao ha conexao ativa', async () => {

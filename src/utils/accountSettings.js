@@ -7,6 +7,8 @@ export const ACCOUNT_SETTINGS_DEFAULTS = Object.freeze({
   // Como ajustar a duracao: true = digitar + regua, false = so digitar. Nasce
   // ligada porque e o que ja estava publicado; so vale com a duracao flexivel.
   durationRulerEnabled: true,
+  // Marcar atendimento a domicilio (api#77).
+  homeServiceEnabled: false,
 });
 
 const KNOWN_KEYS = Object.keys(ACCOUNT_SETTINGS_DEFAULTS);

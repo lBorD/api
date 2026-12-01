@@ -148,6 +148,12 @@ const buildDescription = (appointment) => {
   }
 
   lines.push(`Servicos: ${buildServiceName(appointment)}`);
+
+  // So o atendimento marcado ganha a linha; os demais ficam como antes (api#77).
+  if (getModelValue(appointment, 'isHomeService') === true) {
+    lines.push('Local: a domicilio');
+  }
+
   lines.push(`Valor: ${formatCurrency(price)}`);
 
   // Sem desconto a descricao fica exatamente como antes.
