@@ -3,6 +3,7 @@ import sequelize from '../config/db.js';
 import Appointment from '../models/Appointment.js';
 import AppointmentService from '../models/AppointmentService.js';
 import Client from '../models/Client.js';
+import Professional from '../models/Professional.js';
 import Service from '../models/Service.js';
 import User from '../models/User.js';
 import {
@@ -56,6 +57,10 @@ if (typeof AppointmentService?.belongsTo === 'function') {
 
   if (!AppointmentService.associations || !AppointmentService.associations.service) {
     AppointmentService.belongsTo(Service, { foreignKey: 'serviceId', as: 'service' });
+  }
+
+  if (!AppointmentService.associations || !AppointmentService.associations.professional) {
+    AppointmentService.belongsTo(Professional, { foreignKey: 'professionalId', as: 'professional' });
   }
 }
 
@@ -192,13 +197,103 @@ const calculateServicesTotals = (services) => services.reduce((totals, service) 
   estimatedTime: totals.estimatedTime + Number(service.estimatedTime || 0),
 }), { price: 0, estimatedTime: 0 });
 
-const buildAppointmentServiceRows = (appointmentId, services) => services.map((service, index) => ({
+// Teto do DECIMAL(10, 2) da coluna.
+const MAX_PAYOUT_AMOUNT = 99999999.99;
+const PROFESSIONAL_NOT_FOUND_ERROR = 'Auxiliar nao encontrada ou removida.';
+const KEEP_ASSIGNMENT = Object.freeze({ keep: true });
+
+// Quem faz cada ocorrencia e o repasse dela (api#51), na mesma ordem dos ids.
+// So o item em objeto com a chave `professionalId` decide:
+// - `professionalId: null` e a dona, sem repasse;
+// - um id e uma auxiliar, e o repasse em R$ e obrigatorio (0 vale).
+// Id puro (`serviceIds`, ou app de antes das auxiliares) mantem o que a linha
+// ja tinha, para uma edicao de horario nao apagar quem fazia.
+const parseServiceAssignments = (data, serviceCount) => {
+  const source = getServiceSource(data);
+  const isObjectList = Array.isArray(source)
+    && source.length === serviceCount
+    && source.every((item) => item && typeof item === 'object' && !Array.isArray(item));
+
+  if (!isObjectList) {
+    return { assignments: Array(serviceCount).fill(KEEP_ASSIGNMENT) };
+  }
+
+  const assignments = [];
+  for (const item of source) {
+    if (!Object.prototype.hasOwnProperty.call(item, 'professionalId')) {
+      assignments.push(KEEP_ASSIGNMENT);
+    } else if (item.professionalId === null) {
+      assignments.push({ professionalId: null, payoutAmount: null });
+    } else {
+      const professionalId = Number(item.professionalId);
+      if (!Number.isInteger(professionalId) || professionalId <= 0) {
+        return { error: 'professionalId invalido.' };
+      }
+
+      const payoutAmount = parseCurrency(item.payoutAmount, null);
+      if (payoutAmount === null || payoutAmount < 0 || payoutAmount > MAX_PAYOUT_AMOUNT) {
+        return { error: 'Informe o repasse da auxiliar em R$ (0 ou mais).' };
+      }
+
+      assignments.push({ professionalId, payoutAmount: roundCurrency(payoutAmount) });
+    }
+  }
+
+  return { assignments };
+};
+
+// Junta o que foi pedido com o que a linha ja tinha. Auxiliar escolhida agora
+// precisa estar ativa; a que ja estava na linha pode ter sido removida depois,
+// e o atendimento continua editavel com ela.
+const resolveAssignments = (assignments, pairedSnapshots = []) => assignments.map((assignment, index) => {
+  const snapshot = pairedSnapshots[index]?.snapshot || null;
+
+  if (assignment.keep) {
+    return {
+      professionalId: snapshot?.professionalId ?? null,
+      payoutAmount: snapshot?.payoutAmount ?? null,
+      needsActiveCheck: false,
+    };
+  }
+
+  const isSameAsStored = assignment.professionalId !== null
+    && Number(snapshot?.professionalId) === assignment.professionalId;
+
+  return {
+    ...assignment,
+    needsActiveCheck: assignment.professionalId !== null && !isSameAsStored,
+  };
+});
+
+// `attributes` explicito: alem de enxuto, e o que separa esta busca da do
+// catalogo de servicos nos testes, que compartilham o mesmo dublê de model.
+const hasInvalidProfessional = async (userId, resolvedAssignments) => {
+  const ids = [...new Set(resolvedAssignments
+    .filter((assignment) => assignment.needsActiveCheck)
+    .map((assignment) => assignment.professionalId))];
+
+  if (ids.length === 0) {
+    return false;
+  }
+
+  const found = await Professional.findAll({
+    where: { id: { [Op.in]: ids }, userId, active: true },
+    attributes: ['id'],
+  });
+  const foundIds = new Set(found.map((item) => Number(item.id)));
+
+  return ids.some((id) => !foundIds.has(id));
+};
+
+const buildAppointmentServiceRows = (appointmentId, services, assignments = []) => services.map((service, index) => ({
   appointmentId,
   serviceId: service.id,
   serviceName: service.name,
   price: service.price,
   estimatedTime: service.estimatedTime,
   sortOrder: index,
+  professionalId: assignments[index]?.professionalId ?? null,
+  payoutAmount: assignments[index]?.professionalId ? assignments[index].payoutAmount : null,
 }));
 
 // O snapshot de cada linha do agendamento, na ordem de exibicao. O mesmo
@@ -214,6 +309,8 @@ const loadAppointmentServiceSnapshots = async (appointmentId) => {
     name: item.serviceName,
     price: item.price,
     estimatedTime: item.estimatedTime,
+    professionalId: item.professionalId ? Number(item.professionalId) : null,
+    payoutAmount: item.payoutAmount ?? null,
   }));
 };
 
@@ -295,6 +392,9 @@ const normalizeAppointmentServicesForPayload = (appointment) => {
       }
 
       const name = getModelValue(item, 'serviceName') || getModelValue(item, 'name') || null;
+      const professionalId = Number(getModelValue(item, 'professionalId')) || null;
+      const professional = getModelValue(item, 'professional');
+      const payoutAmount = getModelValue(item, 'payoutAmount');
 
       return {
         id: serviceId,
@@ -303,6 +403,15 @@ const normalizeAppointmentServicesForPayload = (appointment) => {
         serviceName: name,
         price: Number(getModelValue(item, 'price') || 0),
         estimatedTime: Number(getModelValue(item, 'estimatedTime') || 0),
+        // Quem faz (api#51): `null` e a dona. O nome vem mesmo de auxiliar ja
+        // removida, para o historico continuar dizendo quem fez.
+        professionalId,
+        professional: professionalId
+          ? { id: professionalId, name: getModelValue(professional, 'name') || null }
+          : null,
+        payoutAmount: professionalId && payoutAmount !== null && payoutAmount !== undefined
+          ? Number(payoutAmount)
+          : null,
       };
     })
     .filter(Boolean);
@@ -324,8 +433,18 @@ const normalizeAppointmentServicesForPayload = (appointment) => {
     serviceName: legacyName,
     price: Number(appointment.price || 0),
     estimatedTime: Number(appointment.service?.estimatedTime || 0),
+    professionalId: null,
+    professional: null,
+    payoutAmount: null,
   }];
 };
+
+// Soma dos repasses das auxiliares no atendimento, em centavos para nao
+// acumular erro de ponto flutuante.
+const calculatePayoutTotal = (services) => services.reduce(
+  (totalCents, service) => totalCents + toCents(service.payoutAmount || 0),
+  0,
+) / 100;
 
 const toAuthorPayload = (user) => (
   user ? { id: user.id, name: getDisplayName(user) } : null
@@ -360,6 +479,9 @@ const toPayload = (appointment) => {
     subtotal,
     discount: buildDiscountPayload(subtotal, discount),
     total: calculateDiscountedTotal(subtotal, discount),
+    // O que vai para as auxiliares (api#51). O desconto sai so da parte da
+    // dona, entao o repasse nao muda com ele.
+    payoutTotal: calculatePayoutTotal(services),
     depositAmount: appointment.depositAmount !== null && appointment.depositAmount !== undefined
       ? Number(appointment.depositAmount)
       : 0,
@@ -399,7 +521,11 @@ const appointmentIncludes = [
   {
     model: AppointmentService,
     as: 'services',
-    attributes: ['id', 'serviceId', 'serviceName', 'price', 'estimatedTime', 'sortOrder'],
+    attributes: [
+      'id', 'serviceId', 'serviceName', 'price', 'estimatedTime', 'sortOrder',
+      'professionalId', 'payoutAmount',
+    ],
+    include: [{ model: Professional, as: 'professional', attributes: ['id', 'name'] }],
   },
   { model: User, as: 'createdBy', attributes: ['id', 'name', 'username'] },
   { model: User, as: 'updatedBy', attributes: ['id', 'name', 'username'] },
@@ -470,6 +596,15 @@ class AppointmentController {
         return res.status(400).json({ error: SERVICE_LIMIT_ERROR });
       }
 
+      const { assignments: requestedAssignments, error: assignmentError } = parseServiceAssignments(
+        req.body,
+        serviceIds.length,
+      );
+      if (assignmentError) {
+        return res.status(400).json({ error: assignmentError });
+      }
+      const assignments = resolveAssignments(requestedAssignments);
+
       const parsedStartAt = parseUtcDate(startAt);
       if (!parsedStartAt) {
         return res.status(400).json({ error: 'startAt invalido. Use ISO-8601 UTC.' });
@@ -509,6 +644,10 @@ class AppointmentController {
 
       if (!services) {
         return res.status(404).json({ error: 'Um ou mais servicos nao foram encontrados/ativos para este usuario.' });
+      }
+
+      if (await hasInvalidProfessional(userId, assignments)) {
+        return res.status(404).json({ error: PROFESSIONAL_NOT_FOUND_ERROR });
       }
 
       const totals = calculateServicesTotals(services);
@@ -566,7 +705,7 @@ class AppointmentController {
         }, { transaction });
 
         await AppointmentService.bulkCreate(
-          buildAppointmentServiceRows(createdAppointment.id, services),
+          buildAppointmentServiceRows(createdAppointment.id, services, assignments),
           { transaction },
         );
 
@@ -658,6 +797,19 @@ class AppointmentController {
         return res.status(400).json({ error: SERVICE_LIMIT_ERROR });
       }
 
+      // Mesmo pareamento do preco: a ocorrencia que ja existia traz quem fazia.
+      const { assignments: requestedAssignments, error: assignmentError } = parseServiceAssignments(
+        req.body,
+        serviceIds.length,
+      );
+      if (assignmentError) {
+        return res.status(400).json({ error: assignmentError });
+      }
+      const assignments = resolveAssignments(
+        requestedAssignments,
+        pairServicesWithSnapshots(serviceIds, snapshots),
+      );
+
       const refreshPrices = req.body.refreshPrices === true;
 
       const [client, services] = await Promise.all([
@@ -671,6 +823,10 @@ class AppointmentController {
 
       if (!services) {
         return res.status(404).json({ error: 'Um ou mais servicos nao foram encontrados/ativos para este usuario.' });
+      }
+
+      if (await hasInvalidProfessional(userId, assignments)) {
+        return res.status(404).json({ error: PROFESSIONAL_NOT_FOUND_ERROR });
       }
 
       const totals = calculateServicesTotals(services);
@@ -729,7 +885,7 @@ class AppointmentController {
         });
 
         await AppointmentService.bulkCreate(
-          buildAppointmentServiceRows(appointment.id, services),
+          buildAppointmentServiceRows(appointment.id, services, assignments),
           { transaction },
         );
       });

@@ -150,6 +150,19 @@ const buildDescription = (appointment) => {
 
   lines.push(`Servicos: ${buildServiceName(appointment)}`);
 
+  // Quem faz cada procedimento de auxiliar (api#51), sem o valor do repasse.
+  // Atendimento so da dona fica exatamente como antes.
+  const auxiliaryLines = getAppointmentServices(appointment)
+    .map((service) => {
+      const professionalName = getModelValue(getModelValue(service, 'professional'), 'name');
+      const serviceName = getModelValue(service, 'serviceName') || getModelValue(service, 'name');
+      return professionalName && serviceName ? `${serviceName} com ${professionalName}` : null;
+    })
+    .filter(Boolean);
+  if (auxiliaryLines.length > 0) {
+    lines.push(`Auxiliar: ${auxiliaryLines.join('; ')}`);
+  }
+
   // So o atendimento marcado ganha a linha; os demais ficam como antes (api#77).
   if (getModelValue(appointment, 'isHomeService') === true) {
     lines.push('Local: a domicilio');

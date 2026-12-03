@@ -9,6 +9,7 @@ import statusRoutes from './statusRoutes.js';
 import teamRoutes from './teamRoutes.js';
 import accountRoutes from './accountRoutes.js';
 import financeRoutes from './financeRoutes.js';
+import professionalRoutes from './professionalRoutes.js';
 
 export {
   authRoutes,
@@ -22,4 +23,5 @@ export {
   teamRoutes,
   accountRoutes,
   financeRoutes,
+  professionalRoutes,
 };
