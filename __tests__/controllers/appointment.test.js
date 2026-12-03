@@ -1175,4 +1175,184 @@ describe('AppointmentController', () => {
       expect(response.body[1].isHomeService).toBe(false);
     });
   });
+
+  // Mae e filha na mesma maquiagem: cada repeticao e uma linha propria (api#81).
+  describe('servico repetido no agendamento', () => {
+    const repeatedSnapshotRows = [
+      { ...snapshotOfService, sortOrder: 0 },
+      { ...snapshotOfService, sortOrder: 1 },
+    ];
+
+    const getConflictQuery = () => Appointment.findOne.mock.calls
+      .map(([options = {}]) => options)
+      .find((options) => options.where?.startAt?.[Op.lt] !== undefined);
+
+    it('cria com a repeticao somando preco e duracao, uma linha por ocorrencia', async () => {
+      configureFindOneMocks(buildLoadedAppointment(0));
+      Appointment.create.mockResolvedValue({ id: 10 });
+
+      await request(app)
+        .post('/appointments')
+        .send({
+          clientId: 1,
+          serviceIds: [service.id, service.id],
+          startAt: '2026-06-01T14:00:00.000Z',
+          depositAmount: 0,
+        })
+        .expect(201);
+
+      expect(Appointment.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          price: 400,
+          endAt: new Date('2026-06-01T16:00:00.000Z'),
+        }),
+        expect.any(Object),
+      );
+      expect(AppointmentService.bulkCreate).toHaveBeenCalledWith(
+        [
+          expect.objectContaining({ serviceId: service.id, price: 200, sortOrder: 0 }),
+          expect.objectContaining({ serviceId: service.id, price: 200, sortOrder: 1 }),
+        ],
+        expect.any(Object),
+      );
+      // O conflito de horario olha o fim com as duas maquiagens.
+      expect(getConflictQuery().where.startAt[Op.lt]).toEqual(new Date('2026-06-01T16:00:00.000Z'));
+    });
+
+    it('devolve as ocorrencias e o nome agrupado', async () => {
+      Appointment.findAll.mockResolvedValue([{
+        ...buildLoadedAppointment(0),
+        price: 400,
+        services: [
+          { id: 1, ...snapshotOfService, sortOrder: 0 },
+          { id: 2, ...snapshotOfService, sortOrder: 1 },
+        ],
+      }]);
+
+      const response = await request(app)
+        .get('/appointments?from=2026-06-01T00:00:00.000Z&to=2026-06-02T00:00:00.000Z')
+        .expect(200);
+
+      expect(response.body[0].serviceIds).toEqual([service.id, service.id]);
+      expect(response.body[0].services).toHaveLength(2);
+      expect(response.body[0].serviceName).toBe('2x Maquiagem');
+    });
+
+    it('a repeticao nova usa o preco de hoje e a que ja existia fica congelada', async () => {
+      const appointment = configureUpdateMocks({
+        snapshotRows: [snapshotOfService],
+        catalogServices: [readjustedService],
+      });
+
+      await request(app)
+        .patch('/appointments/10')
+        .send({
+          serviceIds: [service.id, service.id],
+          startAt: '2026-11-03T14:00:00.000Z',
+        })
+        .expect(200);
+
+      expect(appointment.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          price: 460,
+          endAt: new Date('2026-11-03T16:30:00.000Z'),
+        }),
+        expect.any(Object),
+      );
+      expect(AppointmentService.bulkCreate).toHaveBeenCalledWith(
+        [
+          expect.objectContaining({ price: 200, estimatedTime: 60, sortOrder: 0 }),
+          expect.objectContaining({ price: 260, estimatedTime: 90, sortOrder: 1 }),
+        ],
+        expect.any(Object),
+      );
+    });
+
+    it('tirar uma repeticao mantem a primeira, sem consultar o catalogo', async () => {
+      const appointment = configureUpdateMocks({
+        snapshotRows: [
+          { ...snapshotOfService, sortOrder: 0 },
+          { ...snapshotOfService, price: 230, sortOrder: 1 },
+        ],
+        catalogServices: [readjustedService],
+      });
+
+      await request(app)
+        .patch('/appointments/10')
+        .send({ serviceIds: [service.id] })
+        .expect(200);
+
+      expect(appointment.update).toHaveBeenCalledWith(
+        expect.objectContaining({ price: 200 }),
+        expect.any(Object),
+      );
+      expect(AppointmentService.bulkCreate).toHaveBeenCalledWith(
+        [expect.objectContaining({ price: 200 })],
+        expect.any(Object),
+      );
+      const catalogQueries = Service.findAll.mock.calls
+        .filter(([options = {}]) => options.where?.id !== undefined);
+      expect(catalogQueries).toHaveLength(0);
+    });
+
+    it('editar so a observacao preserva as duas ocorrencias', async () => {
+      const appointment = configureUpdateMocks({
+        snapshotRows: repeatedSnapshotRows,
+        catalogServices: [readjustedService],
+      });
+
+      await request(app)
+        .patch('/appointments/10')
+        .send({ notes: 'Filha: Julia' })
+        .expect(200);
+
+      expect(appointment.update).toHaveBeenCalledWith(
+        expect.objectContaining({ price: 400, notes: 'Filha: Julia' }),
+        expect.any(Object),
+      );
+      expect(AppointmentService.bulkCreate).toHaveBeenCalledWith(
+        [
+          expect.objectContaining({ price: 200, sortOrder: 0 }),
+          expect.objectContaining({ price: 200, sortOrder: 1 }),
+        ],
+        expect.any(Object),
+      );
+    });
+
+    it('com o reajuste, todas as ocorrencias passam ao preco de hoje', async () => {
+      const appointment = configureUpdateMocks({
+        snapshotRows: repeatedSnapshotRows,
+        catalogServices: [readjustedService],
+      });
+
+      await request(app)
+        .patch('/appointments/10')
+        .send({
+          serviceIds: [service.id, service.id],
+          refreshPrices: true,
+        })
+        .expect(200);
+
+      expect(appointment.update).toHaveBeenCalledWith(
+        expect.objectContaining({ price: 520 }),
+        expect.any(Object),
+      );
+    });
+
+    it('recusa mais servicos que o limite por agendamento', async () => {
+      configureFindOneMocks(buildLoadedAppointment(0));
+
+      const response = await request(app)
+        .post('/appointments')
+        .send({
+          clientId: 1,
+          serviceIds: Array(21).fill(service.id),
+          startAt: '2026-06-01T14:00:00.000Z',
+        })
+        .expect(400);
+
+      expect(response.body.error).toBe('Limite de 20 servicos por agendamento.');
+      expect(Appointment.create).not.toHaveBeenCalled();
+    });
+  });
 });

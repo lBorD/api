@@ -18,10 +18,12 @@ import {
   parseDiscountInput,
   toCents,
 } from '../utils/appointmentDiscount.js';
+import { formatServiceNames } from '../utils/serviceNames.js';
 
 const ALLOWED_STATUS = ['scheduled', 'canceled', 'completed'];
 const DEFAULT_DEPOSIT_RATE = 0.3;
 const MAX_DURATION_MINUTES = 12 * 60;
+const MAX_SERVICES_PER_APPOINTMENT = 20;
 
 if (typeof Appointment?.belongsTo === 'function') {
   if (!Appointment.associations || !Appointment.associations.client) {
@@ -121,11 +123,13 @@ const flattenServiceIds = (value) => {
   return [value];
 };
 
+// Repeticao e permitida (api#81): `[7, 7]` sao duas ocorrencias do servico 7,
+// cada uma com a sua linha, o seu preco e a sua duracao. A ordem enviada e a
+// ordem de exibicao.
 const normalizeServiceIds = (data = {}, fallbackServiceId = null) => {
   const source = getServiceSource(data) ?? fallbackServiceId;
   const rawIds = flattenServiceIds(source);
   const serviceIds = [];
-  const seen = new Set();
 
   for (const rawId of rawIds) {
     const serviceId = Number(rawId);
@@ -134,14 +138,16 @@ const normalizeServiceIds = (data = {}, fallbackServiceId = null) => {
       return null;
     }
 
-    if (!seen.has(serviceId)) {
-      seen.add(serviceId);
-      serviceIds.push(serviceId);
-    }
+    serviceIds.push(serviceId);
   }
 
   return serviceIds;
 };
+
+// Antes da repeticao, o teto era o tamanho do catalogo. Agora precisa ser
+// explicito, para um `[7, 7, ...]` gigante nao virar milhares de linhas.
+const exceedsServiceLimit = (serviceIds) => serviceIds.length > MAX_SERVICES_PER_APPOINTMENT;
+const SERVICE_LIMIT_ERROR = `Limite de ${MAX_SERVICES_PER_APPOINTMENT} servicos por agendamento.`;
 
 const loadServicesByIds = async (userId, serviceIds) => {
   const services = await Service.findAll({
@@ -195,34 +201,57 @@ const buildAppointmentServiceRows = (appointmentId, services) => services.map((s
   sortOrder: index,
 }));
 
-// O snapshot de cada servico do agendamento, na ordem de exibicao. A chave e o
-// serviceId porque e por ele que a selecao enviada pelo app e comparada.
+// O snapshot de cada linha do agendamento, na ordem de exibicao. O mesmo
+// servico pode aparecer mais de uma vez, e cada ocorrencia tem o seu.
 const loadAppointmentServiceSnapshots = async (appointmentId) => {
   const appointmentServices = await AppointmentService.findAll({
     where: { appointmentId },
     order: [['sortOrder', 'ASC'], ['id', 'ASC']],
   });
 
-  return new Map(appointmentServices.map((item) => [Number(item.serviceId), {
+  return appointmentServices.map((item) => ({
     id: Number(item.serviceId),
     name: item.serviceName,
     price: item.price,
     estimatedTime: item.estimatedTime,
-  }]));
+  }));
+};
+
+// Pareia cada servico enviado com um snapshot ainda nao usado do mesmo servico,
+// na ordem. Com `[7, 7]` gravado e `[7, 7, 7]` enviado, as duas primeiras
+// ocorrencias mantem o preco congelado e so a terceira e nova. Com `[7]`
+// enviado, fica a primeira.
+const pairServicesWithSnapshots = (serviceIds, snapshots) => {
+  const unusedById = new Map();
+
+  snapshots.forEach((snapshot) => {
+    const queue = unusedById.get(snapshot.id) || [];
+    queue.push(snapshot);
+    unusedById.set(snapshot.id, queue);
+  });
+
+  return serviceIds.map((serviceId) => {
+    const id = Number(serviceId);
+
+    return { id, snapshot: unusedById.get(id)?.shift() || null };
+  });
 };
 
 // Preco e duracao ficam congelados no momento em que o servico entra no
 // agendamento: editar horario, cliente ou observacao nao pode re-estampar a
 // tabela de precos de hoje. Por isso o catalogo vivo e consultado somente para
-// os ids que ainda nao estao no agendamento - o que tambem mantem editavel um
-// agendamento cujo servico ja saiu do catalogo.
+// as ocorrencias que ainda nao estao no agendamento - o que tambem mantem
+// editavel um agendamento cujo servico ja saiu do catalogo.
 //
 // Com `refreshPrices` a usuaria esta adotando de proposito o reajuste neste
 // agendamento, entao o catalogo passa a valer para todos os ids. Servico que
 // saiu do catalogo continua vindo do snapshot: adotar um reajuste nao pode
 // tornar o agendamento ineditavel.
 const resolveServicesForUpdate = async (userId, serviceIds, snapshots, refreshPrices = false) => {
-  const addedIds = serviceIds.filter((serviceId) => !snapshots.has(Number(serviceId)));
+  const occurrences = pairServicesWithSnapshots(serviceIds, snapshots);
+  const addedIds = occurrences
+    .filter((occurrence) => !occurrence.snapshot)
+    .map((occurrence) => occurrence.id);
   const catalogIds = refreshPrices ? serviceIds : addedIds;
 
   let catalogById = new Map();
@@ -244,13 +273,11 @@ const resolveServicesForUpdate = async (userId, serviceIds, snapshots, refreshPr
     return null;
   }
 
-  const resolvedServices = serviceIds.map((serviceId) => {
-    const id = Number(serviceId);
-
-    return refreshPrices
-      ? catalogById.get(id) || snapshots.get(id)
-      : snapshots.get(id) || catalogById.get(id);
-  });
+  const resolvedServices = occurrences.map(({ id, snapshot }) => (
+    refreshPrices
+      ? catalogById.get(id) || snapshot
+      : snapshot || catalogById.get(id)
+  ));
 
   return resolvedServices.every(Boolean) ? resolvedServices : null;
 };
@@ -307,10 +334,7 @@ const toAuthorPayload = (user) => (
 const toPayload = (appointment) => {
   const services = normalizeAppointmentServicesForPayload(appointment);
   const serviceIds = services.map((service) => service.serviceId);
-  const serviceName = services
-    .map((service) => service.name)
-    .filter(Boolean)
-    .join(' + ');
+  const serviceName = formatServiceNames(services.map((service) => service.name));
   const startAt = new Date(appointment.startAt);
   const endAt = new Date(appointment.endAt);
   const hasCustomDuration = appointment.durationMinutes !== null && appointment.durationMinutes !== undefined;
@@ -440,6 +464,10 @@ class AppointmentController {
 
       if (!clientId || !startAt || !serviceIds || serviceIds.length === 0) {
         return res.status(400).json({ error: 'Campos obrigatorios: clientId, serviceIds, startAt.' });
+      }
+
+      if (exceedsServiceLimit(serviceIds)) {
+        return res.status(400).json({ error: SERVICE_LIMIT_ERROR });
       }
 
       const parsedStartAt = parseUtcDate(startAt);
@@ -614,8 +642,8 @@ class AppointmentController {
       const isHomeService = requestedHomeService ?? (appointment.isHomeService === true);
 
       const snapshots = await loadAppointmentServiceSnapshots(appointment.id);
-      const currentServiceIds = snapshots.size > 0
-        ? [...snapshots.keys()]
+      const currentServiceIds = snapshots.length > 0
+        ? snapshots.map((snapshot) => snapshot.id)
         : normalizeServiceIds({}, appointment.serviceId);
 
       const serviceIds = hasServiceSelection(req.body)
@@ -624,6 +652,10 @@ class AppointmentController {
 
       if (!serviceIds || serviceIds.length === 0) {
         return res.status(400).json({ error: 'Informe ao menos um servico.' });
+      }
+
+      if (exceedsServiceLimit(serviceIds)) {
+        return res.status(400).json({ error: SERVICE_LIMIT_ERROR });
       }
 
       const refreshPrices = req.body.refreshPrices === true;

@@ -179,6 +179,40 @@ describe('googleCalendarSyncService', () => {
     expect(eventPayload.description).toContain('Servicos: Maquiagem\nLocal: a domicilio\nValor:');
   });
 
+  it('agrupa o servico repetido no titulo do evento', async () => {
+    const connection = assignableModel({
+      userId: 1,
+      provider: 'google',
+      enabled: true,
+      calendarId: 'primary',
+      accessTokenEncrypted: encryptToken('access-token'),
+      refreshTokenEncrypted: encryptToken('refresh-token'),
+      accessTokenExpiresAt: new Date(Date.now() + 3600 * 1000),
+    });
+    const repeatedRow = {
+      serviceId: 2,
+      serviceName: 'Maquiagem',
+      price: 200,
+      estimatedTime: 60,
+    };
+    const appointment = buildAppointment({
+      price: 400,
+      services: [{ ...repeatedRow, sortOrder: 0 }, { ...repeatedRow, sortOrder: 1 }],
+    });
+
+    CalendarConnection.findOne.mockResolvedValue(connection);
+    global.fetch.mockResolvedValueOnce({
+      ok: true,
+      text: async () => JSON.stringify({ id: 'google-event-4' }),
+    });
+
+    await syncAppointmentToGoogle({ appointment, userId: 1, action: 'upsert' });
+
+    const eventPayload = JSON.parse(global.fetch.mock.calls[0][1].body);
+    expect(eventPayload.summary).toBe('Ana - 2x Maquiagem');
+    expect(eventPayload.description).toContain('Servicos: 2x Maquiagem');
+  });
+
   it('marca disabled quando nao ha conexao ativa', async () => {
     const appointment = buildAppointment();
     CalendarConnection.findOne.mockResolvedValue(null);

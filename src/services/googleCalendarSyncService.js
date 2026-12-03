@@ -8,6 +8,7 @@ import {
   updateGoogleCalendarEvent,
 } from './googleCalendarService.js';
 import { getDisplayName } from '../utils/account.js';
+import { formatServiceNames } from '../utils/serviceNames.js';
 import {
   calculateDiscountAmount,
   calculateDiscountedTotal,
@@ -110,12 +111,12 @@ const getAppointmentServices = (appointment) => {
   return [];
 };
 
+// Mesmo agrupamento do app (api#81): "2x Maquiagem", e nao "Maquiagem + Maquiagem".
 const buildServiceName = (appointment) => {
   const serviceNames = getAppointmentServices(appointment)
-    .map((service) => getModelValue(service, 'serviceName') || getModelValue(service, 'name'))
-    .filter(Boolean);
+    .map((service) => getModelValue(service, 'serviceName') || getModelValue(service, 'name'));
 
-  return serviceNames.join(' + ') || 'Servico';
+  return formatServiceNames(serviceNames) || 'Servico';
 };
 
 const formatCurrency = (value = 0) => Number(value || 0).toLocaleString('pt-BR', {
