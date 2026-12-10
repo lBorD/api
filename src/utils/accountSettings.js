@@ -9,6 +9,10 @@ export const ACCOUNT_SETTINGS_DEFAULTS = Object.freeze({
   durationRulerEnabled: true,
   // Marcar atendimento a domicilio (api#77).
   homeServiceEnabled: false,
+  // Card "Faturado ate aqui" no Financeiro (api#82). Nasce ligado porque so
+  // mostra informacao na tela da dona, sem campo a mais no agendamento; ela
+  // desliga se nao quiser ver.
+  monthProgressEnabled: true,
 });
 
 const KNOWN_KEYS = Object.keys(ACCOUNT_SETTINGS_DEFAULTS);
