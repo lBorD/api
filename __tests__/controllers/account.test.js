@@ -31,7 +31,7 @@ describe('AccountController', () => {
     jest.clearAllMocks();
   });
 
-  it('conta sem preferencias salvas devolve os recursos desligados e a regua ligada', async () => {
+  it('conta sem preferencias salvas devolve os recursos desligados e a regua e o faturado ate aqui ligados', async () => {
     User.findByPk.mockResolvedValue(buildAccount({}));
 
     const response = await request(buildApp(OWNER))
@@ -43,6 +43,7 @@ describe('AccountController', () => {
       flexibleDurationEnabled: false,
       durationRulerEnabled: true,
       homeServiceEnabled: false,
+      monthProgressEnabled: true,
     });
   });
 
@@ -63,6 +64,7 @@ describe('AccountController', () => {
       flexibleDurationEnabled: true,
       durationRulerEnabled: false,
       homeServiceEnabled: false,
+      monthProgressEnabled: true,
     });
   });
 
@@ -79,6 +81,7 @@ describe('AccountController', () => {
       flexibleDurationEnabled: false,
       durationRulerEnabled: true,
       homeServiceEnabled: false,
+      monthProgressEnabled: true,
     });
   });
 
@@ -98,6 +101,7 @@ describe('AccountController', () => {
       flexibleDurationEnabled: false,
       durationRulerEnabled: true,
       homeServiceEnabled: false,
+      monthProgressEnabled: true,
     });
   });
 
@@ -118,6 +122,7 @@ describe('AccountController', () => {
       flexibleDurationEnabled: true,
       durationRulerEnabled: true,
       homeServiceEnabled: false,
+      monthProgressEnabled: true,
     });
   });
 
@@ -149,6 +154,39 @@ describe('AccountController', () => {
     expect(response.body.discountEnabled).toBe(true);
   });
 
+  it('dona desliga o faturado ate aqui e depois liga de novo', async () => {
+    const account = buildAccount({ discountEnabled: true });
+    User.findByPk.mockResolvedValue(account);
+
+    const off = await request(buildApp(OWNER))
+      .patch('/account/settings')
+      .send({ monthProgressEnabled: false })
+      .expect(200);
+
+    expect(account.update).toHaveBeenCalledWith({
+      settings: { discountEnabled: true, monthProgressEnabled: false },
+    });
+    expect(off.body.monthProgressEnabled).toBe(false);
+    expect(off.body.discountEnabled).toBe(true);
+
+    const on = await request(buildApp(OWNER))
+      .patch('/account/settings')
+      .send({ monthProgressEnabled: true })
+      .expect(200);
+
+    expect(on.body.monthProgressEnabled).toBe(true);
+  });
+
+  it('faturado ate aqui salvo com valor invalido volta a ficar ligado', async () => {
+    User.findByPk.mockResolvedValue(buildAccount({ monthProgressEnabled: 'nao' }));
+
+    const response = await request(buildApp(OWNER))
+      .get('/account/settings')
+      .expect(200);
+
+    expect(response.body.monthProgressEnabled).toBe(true);
+  });
+
   it('funcionaria nao altera as preferencias', async () => {
     await request(buildApp(STAFF))
       .patch('/account/settings')
@@ -162,6 +200,7 @@ describe('AccountController', () => {
     [{ foo: true }],
     [{ discountEnabled: 'sim' }],
     [{ homeServiceEnabled: 'true' }],
+    [{ monthProgressEnabled: 0 }],
     [{ discountEnabled: true, foo: false }],
     [{}],
     [[true]],
