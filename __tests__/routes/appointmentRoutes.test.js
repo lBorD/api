@@ -74,6 +74,23 @@ describe('Appointment Routes', () => {
     }));
   });
 
+  it('deve retornar 404 ao confirmar agendamento inexistente', async () => {
+    // O teste de arquivar acima deixa o findOne devolvendo um atendimento.
+    Appointment.findOne.mockResolvedValue(null);
+
+    await withAuth(request(app)
+      .patch('/appointments/1/confirmation')
+      .send({ state: 'sent' }))
+      .expect(404);
+  });
+
+  it('deve exigir token para confirmar agendamento', async () => {
+    await request(app)
+      .patch('/appointments/1/confirmation')
+      .send({ state: 'sent' })
+      .expect(401);
+  });
+
   it('deve retornar 401 sem token', async () => {
     await request(app)
       .get('/appointments?from=2026-04-15T00:00:00.000Z&to=2026-04-15T23:59:59.999Z')
