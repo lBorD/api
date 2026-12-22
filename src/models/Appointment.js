@@ -67,6 +67,16 @@ const Appointment = sequelize.define('Appointment', {
     type: DataTypes.DATE,
     allowNull: true,
   },
+  // Confirmacao pelo WhatsApp (api#85): quando a dona mandou a mensagem e
+  // quando marcou que a cliente confirmou. Mudar horario ou cliente zera as duas.
+  confirmationSentAt: {
+    type: DataTypes.DATE,
+    allowNull: true,
+  },
+  confirmedAt: {
+    type: DataTypes.DATE,
+    allowNull: true,
+  },
   notes: {
     type: DataTypes.TEXT,
     allowNull: true,
