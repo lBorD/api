@@ -224,6 +224,10 @@ jest.mock('./src/controllers/appointment.js', () => ({
       status: 'canceled',
       archivedAt: new Date().toISOString(),
     })),
+    updateAppointmentConfirmation: jest.fn((req, res) => res.status(200).json({
+      id: 1,
+      confirmationStatus: req.body.state,
+    })),
   },
 }));
 
