@@ -1,6 +1,8 @@
 import { Op } from 'sequelize';
 import Appointment from '../models/Appointment.js';
+import AppointmentService from '../models/AppointmentService.js';
 import Client from '../models/Client.js';
+import Professional from '../models/Professional.js';
 import {
   calculateDiscountedTotal,
   getStoredDiscount,
@@ -30,13 +32,30 @@ const buildEmptyMonth = (month) => ({
   canceled: 0,
   clientIds: new Set(),
   newClients: 0,
+  payoutCents: 0,
+  payoutsByProfessional: new Map(),
 });
 
-const toMonthPayload = (bucket) => ({
+// Quanto cada auxiliar tem a receber no mes, da maior para a menor.
+const toProfessionalPayouts = (bucket, namesById) => [...bucket.payoutsByProfessional.entries()]
+  .map(([professionalId, { cents, services }]) => ({
+    professionalId,
+    name: namesById.get(professionalId) || null,
+    amount: centsToCurrency(cents),
+    services,
+  }))
+  .sort((first, second) => second.amount - first.amount);
+
+const toMonthPayload = (bucket, namesById = new Map()) => ({
   month: bucket.month,
   // O que a cliente paga: a soma dos servicos ja com o desconto, a mesma conta
   // do `total` de cada agendamento.
   revenue: centsToCurrency(bucket.revenueCents),
+  // Repasses das auxiliares (api#51). Nao e dinheiro da dona; o desconto sai
+  // so da parte dela, entao `ownerRevenue` = faturamento - repasses.
+  payouts: centsToCurrency(bucket.payoutCents),
+  ownerRevenue: centsToCurrency(bucket.revenueCents - bucket.payoutCents),
+  payoutsByProfessional: toProfessionalPayouts(bucket, namesById),
   appointments: bucket.appointments,
   canceled: bucket.canceled,
   averageTicket: bucket.appointments > 0
@@ -66,6 +85,39 @@ const loadReturningClientIds = async (userId, clientIds, rangeStart) => {
   });
 
   return new Set(rows.map((row) => row.clientId));
+};
+
+// Linhas de auxiliar dos atendimentos validos do periodo (api#51). Cancelado
+// ja ficou de fora antes de chegar aqui, entao o repasse dele nao conta.
+const loadPayoutRows = async (appointmentIds) => {
+  if (appointmentIds.length === 0) {
+    return [];
+  }
+
+  return AppointmentService.findAll({
+    where: {
+      appointmentId: { [Op.in]: appointmentIds },
+      professionalId: { [Op.ne]: null },
+    },
+    attributes: ['appointmentId', 'professionalId', 'payoutAmount'],
+    raw: true,
+  });
+};
+
+// Inclui auxiliar removida: o repasse do mes em que ela trabalhou continua
+// sendo dela.
+const loadProfessionalNames = async (userId, professionalIds) => {
+  if (professionalIds.length === 0) {
+    return new Map();
+  }
+
+  const professionals = await Professional.findAll({
+    where: { id: { [Op.in]: professionalIds }, userId },
+    attributes: ['id', 'name'],
+    raw: true,
+  });
+
+  return new Map(professionals.map((item) => [Number(item.id), item.name]));
 };
 
 class FinanceController {
@@ -149,11 +201,34 @@ class FinanceController {
         }
       });
 
+      const bucketByAppointmentId = new Map(activeRows.map(({ row, bucket }) => [Number(row.id), bucket]));
+      const payoutRows = await loadPayoutRows([...bucketByAppointmentId.keys()]);
+      payoutRows.forEach((payoutRow) => {
+        const bucket = bucketByAppointmentId.get(Number(payoutRow.appointmentId));
+        const professionalId = Number(payoutRow.professionalId);
+        if (!bucket || !professionalId) {
+          return;
+        }
+
+        const cents = toCents(payoutRow.payoutAmount);
+        const current = bucket.payoutsByProfessional.get(professionalId) || { cents: 0, services: 0 };
+        bucket.payoutCents += cents;
+        bucket.payoutsByProfessional.set(professionalId, {
+          cents: current.cents + cents,
+          services: current.services + 1,
+        });
+      });
+
+      const professionalIds = [...new Set(payoutRows
+        .map((payoutRow) => Number(payoutRow.professionalId))
+        .filter(Boolean))];
+      const namesById = await loadProfessionalNames(userId, professionalIds);
+
       return res.status(200).json({
         timeZone: BUSINESS_TIME_ZONE,
         from: formatMonthKey(from),
         to: formatMonthKey(to),
-        months: [...buckets.values()].map(toMonthPayload),
+        months: [...buckets.values()].map((bucket) => toMonthPayload(bucket, namesById)),
         totals: { registeredClients },
       });
     } catch (error) {

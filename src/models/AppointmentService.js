@@ -32,6 +32,16 @@ const AppointmentService = sequelize.define('AppointmentService', {
     allowNull: false,
     defaultValue: 0,
   },
+  // Auxiliar que faz este procedimento (api#51); `null` e a dona.
+  professionalId: {
+    type: DataTypes.INTEGER,
+    allowNull: true,
+  },
+  // Repasse da auxiliar, congelado na linha como o `price`.
+  payoutAmount: {
+    type: DataTypes.DECIMAL(10, 2),
+    allowNull: true,
+  },
 }, {
   tableName: 'appointment_services',
   timestamps: true,
