@@ -17,6 +17,7 @@ import {
   teamRoutes,
   accountRoutes,
   financeRoutes,
+  professionalRoutes,
 } from './src/routes/index.js';
 
 const app = express();
@@ -62,6 +63,7 @@ app.use('/status', statusRoutes);
 app.use('/team', teamRoutes);
 app.use('/account', accountRoutes);
 app.use('/finance', financeRoutes);
+app.use('/professionals', professionalRoutes);
 
 // Por ultimo: todo erro que escapar das rotas responde em JSON, sem pilha.
 app.use(jsonErrorHandler);
