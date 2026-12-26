@@ -65,7 +65,30 @@ describe('ProfessionalController (auxiliares, api#51)', () => {
     expect(listQuery.where).toEqual({ userId: 1, active: true });
     const [payoutQuery] = AppointmentService.findAll.mock.calls[1];
     expect(payoutQuery.where.professionalId[Op.in]).toEqual([5, 6]);
-    expect(payoutQuery.order).toEqual([['id', 'DESC']]);
+  });
+
+  it('o ultimo repasse vem do atendimento mais recente pela data, sem cancelados e so da conta', async () => {
+    mockListQueries({ professionals: [ana], payoutRows: [] });
+
+    await request(buildApp(OWNER)).get('/professionals').expect(200);
+
+    const [payoutQuery] = AppointmentService.findAll.mock.calls[1];
+    const [appointmentInclude] = payoutQuery.include;
+    expect(appointmentInclude).toEqual(expect.objectContaining({ as: 'appointment', required: true }));
+    expect(appointmentInclude.where.userId).toBe(1);
+    expect(appointmentInclude.where.status[Op.ne]).toBe('canceled');
+    // Editar um atendimento antigo recria as linhas (id novo): ordenar pelo id
+    // faria a sugestao voltar para o valor antigo.
+    expect(payoutQuery.order[0]).toEqual([expect.objectContaining({ as: 'appointment' }), 'startAt', 'DESC']);
+  });
+
+  it.each(['patch', 'delete'])('%s com id que nao e numero responde 404, sem consultar o banco', async (method) => {
+    const response = await request(buildApp(OWNER))[method]('/professionals/abc')
+      .send({ name: 'Ana' })
+      .expect(404);
+
+    expect(response.body.error).toBe('Auxiliar não encontrada.');
+    expect(Professional.findOne).not.toHaveBeenCalled();
   });
 
   it('sem auxiliar cadastrada, nem procura repasse', async () => {
@@ -111,7 +134,7 @@ describe('ProfessionalController (auxiliares, api#51)', () => {
       .send({ name: 'Ana Paula' })
       .expect(200);
 
-    expect(Professional.findOne).toHaveBeenCalledWith({ where: { id: '5', userId: 1, active: true } });
+    expect(Professional.findOne).toHaveBeenCalledWith({ where: { id: 5, userId: 1, active: true } });
     expect(stored.update).toHaveBeenCalledWith({ name: 'Ana Paula' });
     expect(response.body.name).toBe('Ana Paula');
   });
