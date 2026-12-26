@@ -75,6 +75,9 @@ describe('FinanceController.getMonthlySummary', () => {
         {
           month: '2025-12',
           revenue: 308,
+          payouts: 0,
+          ownerRevenue: 308,
+          payoutsByProfessional: [],
           appointments: 2,
           canceled: 0,
           averageTicket: 154,
@@ -85,6 +88,9 @@ describe('FinanceController.getMonthlySummary', () => {
         {
           month: '2026-01',
           revenue: 120,
+          payouts: 0,
+          ownerRevenue: 120,
+          payoutsByProfessional: [],
           appointments: 2,
           canceled: 1,
           averageTicket: 60,
@@ -132,6 +138,60 @@ describe('FinanceController.getMonthlySummary', () => {
     expect(Appointment.findAll).toHaveBeenCalledTimes(1);
   });
 
+  it('separa os repasses das auxiliares e o que fica com a dona (api#51)', async () => {
+    const payoutRows = [
+      { appointmentId: 1, professionalId: 5, payoutAmount: '60.00' },
+      { appointmentId: 2, professionalId: 5, payoutAmount: '40.50' },
+      { appointmentId: 2, professionalId: 6, payoutAmount: '100.00' },
+      // Atendimento cancelado: o repasse nao conta.
+      { appointmentId: 3, professionalId: 6, payoutAmount: '80.00' },
+    ];
+    // Mesmo dublê para todos os models: cada busca e separada pela forma.
+    Appointment.findAll.mockImplementation((options = {}) => {
+      if (options.where?.professionalId) {
+        return Promise.resolve(payoutRows);
+      }
+
+      if (options.attributes?.includes('name')) {
+        return Promise.resolve([{ id: 5, name: 'Ana' }, { id: 6, name: 'Bia' }]);
+      }
+
+      if (options.group) {
+        return Promise.resolve([]);
+      }
+
+      return Promise.resolve([
+        // R$ 300 com R$ 50 de desconto: o desconto sai so da parte da dona.
+        row({
+          id: 1, clientId: 1, status: 'scheduled', startAt: '2026-03-10T13:00:00.000Z',
+          price: '300.00', discountType: 'amount', discountValue: '50.00',
+        }),
+        row({ id: 2, clientId: 2, status: 'completed', startAt: '2026-03-11T13:00:00.000Z', price: '400.00' }),
+        row({ id: 3, clientId: 3, status: 'canceled', startAt: '2026-03-12T13:00:00.000Z', price: '200.00' }),
+      ]);
+    });
+    Client.count = jest.fn().mockResolvedValue(3);
+
+    const response = await request(buildApp(OWNER))
+      .get('/finance/monthly?from=2026-03&to=2026-03')
+      .expect(200);
+
+    expect(response.body.months[0]).toEqual(expect.objectContaining({
+      revenue: 650,
+      payouts: 200.5,
+      ownerRevenue: 449.5,
+      payoutsByProfessional: [
+        { professionalId: 5, name: 'Ana', amount: 100.5, services: 2 },
+        { professionalId: 6, name: 'Bia', amount: 100, services: 1 },
+      ],
+    }));
+
+    const payoutQuery = Appointment.findAll.mock.calls
+      .map(([options]) => options)
+      .find((options) => options.where?.professionalId);
+    expect(payoutQuery.where.appointmentId[Op.in]).toEqual([1, 2]);
+  });
+
   it('devolve todos os meses pedidos, inclusive os vazios', async () => {
     mockQueries({ registeredClients: 2 });
 
@@ -144,6 +204,9 @@ describe('FinanceController.getMonthlySummary', () => {
     expect(response.body.months[0]).toEqual({
       month: '2025-11',
       revenue: 0,
+      payouts: 0,
+      ownerRevenue: 0,
+      payoutsByProfessional: [],
       appointments: 0,
       canceled: 0,
       averageTicket: 0,

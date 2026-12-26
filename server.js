@@ -17,6 +17,7 @@ import {
   teamRoutes,
   accountRoutes,
   financeRoutes,
+  professionalRoutes,
 } from './src/routes/index.js';
 
 const app = express();
@@ -43,13 +44,10 @@ sequelize.authenticate()
     console.error('==== Não foi possível conectar com o banco de dados!  ==== ', err);
   });
 
-sequelize.sync()
-  .then(() => {
-    console.log('==== Banco de dados sincronizado com sucesso! ==== ');
-  })
-  .catch((err) => {
-    console.error('==== Não foi possível sincronizar com o banco de dados!', err);
-  });
+// Sem `sequelize.sync()` (api#27): o banco e criado e alterado so pelas
+// migrations, que o Render roda no Build Command (`npm run db:migrate`) e o
+// ambiente local roda com `npm run db:setup`. O `sync` criava tabela a partir
+// do model quando faltava migration, escondendo o erro ate o proximo banco novo.
 
 app.use('/auth', authRoutes);
 app.use('/clients', clientRoutes);
@@ -62,6 +60,7 @@ app.use('/status', statusRoutes);
 app.use('/team', teamRoutes);
 app.use('/account', accountRoutes);
 app.use('/finance', financeRoutes);
+app.use('/professionals', professionalRoutes);
 
 // Por ultimo: todo erro que escapar das rotas responde em JSON, sem pilha.
 app.use(jsonErrorHandler);

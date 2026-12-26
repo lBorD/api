@@ -8,6 +8,7 @@ import {
   updateGoogleCalendarEvent,
 } from './googleCalendarService.js';
 import { getDisplayName } from '../utils/account.js';
+import { formatServiceNames } from '../utils/serviceNames.js';
 import {
   calculateDiscountAmount,
   calculateDiscountedTotal,
@@ -110,12 +111,12 @@ const getAppointmentServices = (appointment) => {
   return [];
 };
 
+// Mesmo agrupamento do app (api#81): "2x Maquiagem", e nao "Maquiagem + Maquiagem".
 const buildServiceName = (appointment) => {
   const serviceNames = getAppointmentServices(appointment)
-    .map((service) => getModelValue(service, 'serviceName') || getModelValue(service, 'name'))
-    .filter(Boolean);
+    .map((service) => getModelValue(service, 'serviceName') || getModelValue(service, 'name'));
 
-  return serviceNames.join(' + ') || 'Servico';
+  return formatServiceNames(serviceNames) || 'Servico';
 };
 
 const formatCurrency = (value = 0) => Number(value || 0).toLocaleString('pt-BR', {
@@ -148,6 +149,19 @@ const buildDescription = (appointment) => {
   }
 
   lines.push(`Servicos: ${buildServiceName(appointment)}`);
+
+  // Quem faz cada procedimento de auxiliar (api#51), sem o valor do repasse.
+  // Atendimento so da dona fica exatamente como antes.
+  const auxiliaryLines = getAppointmentServices(appointment)
+    .map((service) => {
+      const professionalName = getModelValue(getModelValue(service, 'professional'), 'name');
+      const serviceName = getModelValue(service, 'serviceName') || getModelValue(service, 'name');
+      return professionalName && serviceName ? `${serviceName} com ${professionalName}` : null;
+    })
+    .filter(Boolean);
+  if (auxiliaryLines.length > 0) {
+    lines.push(`Auxiliar: ${auxiliaryLines.join('; ')}`);
+  }
 
   // So o atendimento marcado ganha a linha; os demais ficam como antes (api#77).
   if (getModelValue(appointment, 'isHomeService') === true) {
