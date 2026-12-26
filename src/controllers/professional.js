@@ -1,22 +1,10 @@
-import { Op } from 'sequelize';
-import Appointment from '../models/Appointment.js';
-import AppointmentService from '../models/AppointmentService.js';
 import Professional from '../models/Professional.js';
-
-// A mesma ligacao que o controller de agendamentos declara; repetida aqui para
-// a busca do ultimo repasse nao depender da ordem em que os modulos carregam.
-if (typeof AppointmentService?.belongsTo === 'function'
-  && !AppointmentService.associations?.appointment) {
-  AppointmentService.belongsTo(Appointment, { foreignKey: 'appointmentId', as: 'appointment' });
-}
+import { isStaff } from '../utils/account.js';
+import { loadLastPayouts } from '../utils/lastPayouts.js';
 
 // Cadastro das auxiliares (api#51): so o nome. O repasse e escolhido no
 // agendamento, e a sugestao vem do ultimo valor usado (decisao de 2026-12-03).
 export const MAX_PROFESSIONAL_NAME_LENGTH = 80;
-
-// Teto da varredura do ultimo repasse: basta para uma agenda de salao e nao
-// deixa a listagem crescer sem limite com os anos.
-const LAST_PAYOUT_SCAN_LIMIT = 1000;
 
 const parseName = (value) => {
   const name = typeof value === 'string' ? value.trim().replace(/\s+/g, ' ') : '';
@@ -40,52 +28,6 @@ const toPayload = (professional, lastPayouts = {}) => ({
   lastPayouts,
 });
 
-// O "ultimo repasse" e o do atendimento mais recente pela data, sem os
-// cancelados. Nao da para usar o id da linha: as linhas de um agendamento sao
-// recriadas a cada edicao, e corrigir um atendimento antigo faria a sugestao
-// voltar para o valor antigo. A primeira linha vista de cada par auxiliar/servico vale.
-const loadLastPayouts = async (professionalIds, userId) => {
-  if (professionalIds.length === 0) {
-    return new Map();
-  }
-
-  const rows = await AppointmentService.findAll({
-    where: {
-      professionalId: { [Op.in]: professionalIds },
-      payoutAmount: { [Op.ne]: null },
-    },
-    attributes: ['id', 'professionalId', 'serviceId', 'payoutAmount'],
-    include: [{
-      model: Appointment,
-      as: 'appointment',
-      attributes: [],
-      required: true,
-      where: { userId, status: { [Op.ne]: 'canceled' } },
-    }],
-    order: [
-      [{ model: Appointment, as: 'appointment' }, 'startAt', 'DESC'],
-      ['id', 'DESC'],
-    ],
-    limit: LAST_PAYOUT_SCAN_LIMIT,
-    raw: true,
-  });
-
-  const byProfessional = new Map();
-  rows.forEach((row) => {
-    const professionalId = Number(row.professionalId);
-    const payouts = byProfessional.get(professionalId) || {};
-    const serviceKey = String(row.serviceId);
-
-    if (payouts[serviceKey] === undefined) {
-      payouts[serviceKey] = Number(row.payoutAmount);
-    }
-
-    byProfessional.set(professionalId, payouts);
-  });
-
-  return byProfessional;
-};
-
 // Id que nao e inteiro positivo (ex.: "abc") vira 404 aqui, em vez de erro de
 // conversao no Postgres (500).
 const findActiveProfessional = async (id, userId) => {
@@ -108,7 +50,11 @@ class ProfessionalController {
         where: { userId, active: true },
         order: [['name', 'ASC']],
       });
-      const lastPayouts = await loadLastPayouts(professionals.map((item) => Number(item.id)), userId);
+      // Repasse e assunto da dona (decisao de 2026-12-25): a funcionaria ve so
+      // os nomes, para escolher quem faz.
+      const lastPayouts = isStaff(req.user)
+        ? new Map()
+        : await loadLastPayouts(professionals.map((item) => Number(item.id)), userId);
 
       return res.status(200).json(professionals.map((item) => (
         toPayload(item, lastPayouts.get(Number(item.id)) || {})

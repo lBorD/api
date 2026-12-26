@@ -54,7 +54,7 @@ describe('ProfessionalController (auxiliares, api#51)', () => {
       ],
     });
 
-    const response = await request(buildApp(STAFF)).get('/professionals').expect(200);
+    const response = await request(buildApp(OWNER)).get('/professionals').expect(200);
 
     expect(response.body).toEqual([
       { id: 5, name: 'Ana', active: true, lastPayouts: { 2: 70, 3: 40 } },
@@ -65,6 +65,19 @@ describe('ProfessionalController (auxiliares, api#51)', () => {
     expect(listQuery.where).toEqual({ userId: 1, active: true });
     const [payoutQuery] = AppointmentService.findAll.mock.calls[1];
     expect(payoutQuery.where.professionalId[Op.in]).toEqual([5, 6]);
+  });
+
+  it('a funcionaria ve os nomes para escolher quem faz, sem os repasses', async () => {
+    mockListQueries({
+      professionals: [ana],
+      payoutRows: [{ id: 30, professionalId: 5, serviceId: 2, payoutAmount: '70.00' }],
+    });
+
+    const response = await request(buildApp(STAFF)).get('/professionals').expect(200);
+
+    expect(response.body).toEqual([{ id: 5, name: 'Ana', active: true, lastPayouts: {} }]);
+    // O dublê e o mesmo para todos os models: a unica chamada e a das auxiliares.
+    expect(AppointmentService.findAll).toHaveBeenCalledTimes(1);
   });
 
   it('o ultimo repasse vem do atendimento mais recente pela data, sem cancelados e so da conta', async () => {

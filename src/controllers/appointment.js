@@ -10,7 +10,8 @@ import {
   getInitialGoogleSyncStatus,
   queueAppointmentGoogleSync,
 } from '../services/googleCalendarSyncService.js';
-import { getActorId, getDisplayName } from '../utils/account.js';
+import { getActorId, getDisplayName, isStaff } from '../utils/account.js';
+import { loadLastPayouts } from '../utils/lastPayouts.js';
 import {
   buildDiscountPayload,
   calculateDiscountedTotal,
@@ -210,7 +211,11 @@ const KEEP_ASSIGNMENT = Object.freeze({ keep: true });
 // - um id e uma auxiliar, e o repasse em R$ e obrigatorio (0 vale).
 // Id puro (`serviceIds`, ou app de antes das auxiliares) mantem o que a linha
 // ja tinha, para uma edicao de horario nao apagar quem fazia.
-const parseServiceAssignments = (data, serviceCount) => {
+//
+// `serverPayout` (funcionaria): repasse e assunto da dona (decisao de
+// 2026-12-25). A funcionaria escolhe so quem faz; o valor que ela mandar e
+// ignorado, e o servidor decide em `resolveAssignments`/`fillSuggestedPayouts`.
+const parseServiceAssignments = (data, serviceCount, { serverPayout = false } = {}) => {
   const source = getServiceSource(data);
   const isObjectList = Array.isArray(source)
     && source.length === serviceCount
@@ -230,6 +235,11 @@ const parseServiceAssignments = (data, serviceCount) => {
       const professionalId = Number(item.professionalId);
       if (!Number.isInteger(professionalId) || professionalId <= 0) {
         return { error: 'professionalId invalido.' };
+      }
+
+      if (serverPayout) {
+        assignments.push({ professionalId, payoutAmount: null, serverPayout: true });
+        continue;
       }
 
       const payoutAmount = parseCurrency(item.payoutAmount, null);
@@ -261,11 +271,46 @@ const resolveAssignments = (assignments, pairedSnapshots = []) => assignments.ma
   const isSameAsStored = assignment.professionalId !== null
     && Number(snapshot?.professionalId) === assignment.professionalId;
 
+  // Funcionaria: a mesma auxiliar mantem o repasse que a dona gravou; auxiliar
+  // nova recebe o ultimo repasse dela naquele servico (fillSuggestedPayouts).
+  if (assignment.serverPayout) {
+    return {
+      professionalId: assignment.professionalId,
+      payoutAmount: isSameAsStored ? (snapshot?.payoutAmount ?? null) : null,
+      needsActiveCheck: !isSameAsStored,
+      needsSuggestedPayout: !isSameAsStored,
+    };
+  }
+
   return {
     ...assignment,
     needsActiveCheck: assignment.professionalId !== null && !isSameAsStored,
   };
 });
+
+// Completa o repasse que a funcionaria nao informa: o ultimo valor da auxiliar
+// naquele servico. Sem historico, fica sem valor (null) e a dona completa
+// depois; o app dela mostra "Falta o repasse" ao abrir o atendimento.
+const fillSuggestedPayouts = async (userId, assignments, serviceIds) => {
+  const ids = [...new Set(assignments
+    .filter((assignment) => assignment.needsSuggestedPayout)
+    .map((assignment) => assignment.professionalId))];
+
+  if (ids.length === 0) {
+    return assignments;
+  }
+
+  const lastPayouts = await loadLastPayouts(ids, userId);
+
+  return assignments.map((assignment, index) => {
+    if (!assignment.needsSuggestedPayout) {
+      return assignment;
+    }
+
+    const suggestion = lastPayouts.get(assignment.professionalId)?.[String(serviceIds[index])];
+    return { ...assignment, payoutAmount: suggestion ?? null };
+  });
+};
 
 // `attributes` explicito: alem de enxuto, e o que separa esta busca da do
 // catalogo de servicos nos testes, que compartilham o mesmo dublê de model.
@@ -488,8 +533,14 @@ const buildConfirmationChanges = (appointment, state, now) => {
   };
 };
 
-const toPayload = (appointment) => {
-  const services = normalizeAppointmentServicesForPayload(appointment);
+// `hidePayout` (funcionaria): sem o repasse de cada linha e sem o total, que
+// junto com o preco mostraria a margem da dona (decisao de 2026-12-25). Quem
+// faz continua indo, para ela ver e escolher.
+const toPayload = (appointment, { hidePayout = false } = {}) => {
+  const fullServices = normalizeAppointmentServicesForPayload(appointment);
+  const services = hidePayout
+    ? fullServices.map(({ payoutAmount, ...service }) => service)
+    : fullServices;
   const serviceIds = services.map((service) => service.serviceId);
   const serviceName = formatServiceNames(services.map((service) => service.name));
   const startAt = new Date(appointment.startAt);
@@ -522,7 +573,7 @@ const toPayload = (appointment) => {
     total: calculateDiscountedTotal(subtotal, discount),
     // O que vai para as auxiliares (api#51). O desconto sai so da parte da
     // dona, entao o repasse nao muda com ele.
-    payoutTotal: calculatePayoutTotal(services),
+    ...(hidePayout ? {} : { payoutTotal: calculatePayoutTotal(services) }),
     depositAmount: appointment.depositAmount !== null && appointment.depositAmount !== undefined
       ? Number(appointment.depositAmount)
       : 0,
@@ -613,7 +664,7 @@ class AppointmentController {
         order: [['startAt', 'ASC']],
       });
 
-      return res.status(200).json(appointments.map(toPayload));
+      return res.status(200).json(appointments.map((item) => toPayload(item, { hidePayout: isStaff(req.user) })));
     } catch (error) {
       console.error('Erro ao listar agendamentos:', error);
       return res.status(500).json({ error: 'Erro ao listar agendamentos.' });
@@ -643,11 +694,12 @@ class AppointmentController {
       const { assignments: requestedAssignments, error: assignmentError } = parseServiceAssignments(
         req.body,
         serviceIds.length,
+        { serverPayout: isStaff(req.user) },
       );
       if (assignmentError) {
         return res.status(400).json({ error: assignmentError });
       }
-      const assignments = resolveAssignments(requestedAssignments);
+      let assignments = resolveAssignments(requestedAssignments);
 
       const parsedStartAt = parseUtcDate(startAt);
       if (!parsedStartAt) {
@@ -693,6 +745,7 @@ class AppointmentController {
       if (await hasInvalidProfessional(userId, assignments)) {
         return res.status(404).json({ error: PROFESSIONAL_NOT_FOUND_ERROR });
       }
+      assignments = await fillSuggestedPayouts(userId, assignments, serviceIds);
 
       const totals = calculateServicesTotals(services);
       if (totals.estimatedTime <= 0) {
@@ -761,7 +814,7 @@ class AppointmentController {
         queueAppointmentGoogleSync({ appointment: created, userId, action: 'upsert' });
       }
 
-      return res.status(201).json(toPayload(created));
+      return res.status(201).json(toPayload(created, { hidePayout: isStaff(req.user) }));
     } catch (error) {
       console.error('Erro ao criar agendamento:', error);
       return res.status(500).json({ error: 'Erro ao criar agendamento.' });
@@ -845,11 +898,12 @@ class AppointmentController {
       const { assignments: requestedAssignments, error: assignmentError } = parseServiceAssignments(
         req.body,
         serviceIds.length,
+        { serverPayout: isStaff(req.user) },
       );
       if (assignmentError) {
         return res.status(400).json({ error: assignmentError });
       }
-      const assignments = resolveAssignments(
+      let assignments = resolveAssignments(
         requestedAssignments,
         pairServicesWithSnapshots(serviceIds, snapshots),
       );
@@ -872,6 +926,7 @@ class AppointmentController {
       if (await hasInvalidProfessional(userId, assignments)) {
         return res.status(404).json({ error: PROFESSIONAL_NOT_FOUND_ERROR });
       }
+      assignments = await fillSuggestedPayouts(userId, assignments, serviceIds);
 
       const totals = calculateServicesTotals(services);
       if (totals.estimatedTime <= 0) {
@@ -947,7 +1002,7 @@ class AppointmentController {
         queueAppointmentGoogleSync({ appointment: updated, userId, action: 'upsert' });
       }
 
-      return res.status(200).json(toPayload(updated));
+      return res.status(200).json(toPayload(updated, { hidePayout: isStaff(req.user) }));
     } catch (error) {
       console.error('Erro ao atualizar agendamento:', error);
       return res.status(500).json({ error: 'Erro ao atualizar agendamento.' });
@@ -991,7 +1046,7 @@ class AppointmentController {
         });
       }
 
-      return res.status(200).json(toPayload(updated));
+      return res.status(200).json(toPayload(updated, { hidePayout: isStaff(req.user) }));
     } catch (error) {
       console.error('Erro ao atualizar status:', error);
       return res.status(500).json({ error: 'Erro ao atualizar status do agendamento.' });
@@ -1017,7 +1072,7 @@ class AppointmentController {
       }
 
       const archived = await loadAppointmentWithRelations(appointment.id, userId);
-      return res.status(200).json(toPayload(archived));
+      return res.status(200).json(toPayload(archived, { hidePayout: isStaff(req.user) }));
     } catch (error) {
       console.error('Erro ao arquivar agendamento:', error);
       return res.status(500).json({ error: 'Erro ao remover o agendamento da agenda.' });
@@ -1049,7 +1104,7 @@ class AppointmentController {
       await appointment.update(buildConfirmationChanges(appointment, state, new Date()));
 
       const updated = await loadAppointmentWithRelations(appointment.id, userId);
-      return res.status(200).json(toPayload(updated));
+      return res.status(200).json(toPayload(updated, { hidePayout: isStaff(req.user) }));
     } catch (error) {
       console.error('Erro ao atualizar confirmacao:', error);
       return res.status(500).json({ error: 'Erro ao atualizar a confirmacao do agendamento.' });

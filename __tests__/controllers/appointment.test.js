@@ -1380,10 +1380,16 @@ describe('AppointmentController', () => {
       snapshotRows = [],
       catalogServices = [service],
       activeProfessionals = [auxiliary],
+      lastPayoutRows = [],
     } = {}) => {
       const findAll = (options = {}) => {
         if (options.where?.appointmentId !== undefined) {
           return Promise.resolve(snapshotRows);
+        }
+
+        // Busca do ultimo repasse (repasse sugerido para a funcionaria).
+        if (options.where?.professionalId !== undefined) {
+          return Promise.resolve(lastPayoutRows);
         }
 
         if (options.attributes?.length === 1 && options.attributes[0] === 'id') {
@@ -1587,6 +1593,104 @@ describe('AppointmentController', () => {
       expect(response.body[0].payoutTotal).toBe(60);
       // O desconto sai da parte da dona: o total da cliente nao muda por causa do repasse.
       expect(response.body[0].total).toBe(400);
+    });
+
+    // Repasse e assunto da dona (decisao de 2026-12-25): a funcionaria ve e
+    // escolhe quem faz, mas nao ve nem decide o valor.
+    describe('funcionaria', () => {
+      beforeEach(() => {
+        currentUser = staffUser;
+      });
+
+      it('nao recebe o repasse da linha nem o total de repasses', async () => {
+        Appointment.findAll.mockResolvedValue([{
+          ...buildLoadedAppointment(0),
+          price: 400,
+          services: [
+            { id: 1, ...snapshotOfService, sortOrder: 0, professionalId: null, payoutAmount: null },
+            { id: 2, ...auxiliarySnapshot, professional: { id: auxiliary.id, name: 'Ana' } },
+          ],
+        }]);
+
+        const response = await request(app)
+          .get('/appointments?from=2026-06-01T00:00:00.000Z&to=2026-06-02T00:00:00.000Z')
+          .expect(200);
+
+        const [, second] = response.body[0].services;
+        expect(second).toEqual(expect.objectContaining({ professionalId: auxiliary.id, professional: { id: auxiliary.id, name: 'Ana' } }));
+        expect(second).not.toHaveProperty('payoutAmount');
+        expect(response.body[0]).not.toHaveProperty('payoutTotal');
+      });
+
+      it('escolhe a auxiliar sem informar o repasse: vale o ultimo dela naquele servico', async () => {
+        configureFindOneMocks(buildLoadedAppointment(0));
+        configureFindAllWithProfessionals({
+          lastPayoutRows: [{ id: 3, professionalId: auxiliary.id, serviceId: service.id, payoutAmount: '55.00' }],
+        });
+        Appointment.create.mockResolvedValue({ id: 10 });
+
+        const response = await request(app)
+          .post('/appointments')
+          .send({
+            clientId: 1,
+            // O valor que vier e ignorado.
+            services: [{ serviceId: service.id, professionalId: auxiliary.id, payoutAmount: 999 }],
+            startAt: '2026-06-01T14:00:00.000Z',
+            depositAmount: 0,
+          })
+          .expect(201);
+
+        expect(AppointmentService.bulkCreate).toHaveBeenCalledWith(
+          [expect.objectContaining({ professionalId: auxiliary.id, payoutAmount: 55 })],
+          expect.any(Object),
+        );
+        expect(response.body).not.toHaveProperty('payoutTotal');
+      });
+
+      it('auxiliar sem historico naquele servico: a linha fica sem repasse para a dona completar', async () => {
+        configureFindOneMocks(buildLoadedAppointment(0));
+        configureFindAllWithProfessionals({ lastPayoutRows: [] });
+        Appointment.create.mockResolvedValue({ id: 10 });
+
+        await request(app)
+          .post('/appointments')
+          .send({
+            clientId: 1,
+            services: [{ serviceId: service.id, professionalId: auxiliary.id }],
+            startAt: '2026-06-01T14:00:00.000Z',
+            depositAmount: 0,
+          })
+          .expect(201);
+
+        expect(AppointmentService.bulkCreate).toHaveBeenCalledWith(
+          [expect.objectContaining({ professionalId: auxiliary.id, payoutAmount: null })],
+          expect.any(Object),
+        );
+      });
+
+      it('editando, a mesma auxiliar mantem o repasse que a dona gravou', async () => {
+        configureUpdateMocks({ snapshotRows: [snapshotOfService, auxiliarySnapshot], catalogServices: [service] });
+        configureFindAllWithProfessionals({ snapshotRows: [snapshotOfService, auxiliarySnapshot] });
+
+        await request(app)
+          .patch('/appointments/10')
+          .send({
+            services: [
+              { serviceId: service.id, professionalId: null },
+              { serviceId: service.id, professionalId: auxiliary.id, payoutAmount: 1 },
+            ],
+          })
+          .expect(200);
+
+        expect(AppointmentService.bulkCreate).toHaveBeenCalledWith(
+          [
+            expect.objectContaining({ professionalId: null, payoutAmount: null }),
+            expect.objectContaining({ professionalId: auxiliary.id, payoutAmount: '60.00' }),
+          ],
+          expect.any(Object),
+        );
+        expect(professionalQueries()).toHaveLength(0);
+      });
     });
   });
 
