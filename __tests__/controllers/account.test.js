@@ -31,7 +31,7 @@ describe('AccountController', () => {
     jest.clearAllMocks();
   });
 
-  it('conta sem preferencias salvas devolve os recursos desligados e a regua ligada', async () => {
+  it('conta sem preferencias salvas devolve os recursos desligados e a regua e o faturado ate aqui ligados', async () => {
     User.findByPk.mockResolvedValue(buildAccount({}));
 
     const response = await request(buildApp(OWNER))
@@ -43,6 +43,10 @@ describe('AccountController', () => {
       flexibleDurationEnabled: false,
       durationRulerEnabled: true,
       homeServiceEnabled: false,
+      monthProgressEnabled: true,
+      whatsappConfirmationEnabled: false,
+      whatsappConfirmationTemplate: '',
+      whatsappConfirmationTemplates: [],
     });
   });
 
@@ -63,6 +67,10 @@ describe('AccountController', () => {
       flexibleDurationEnabled: true,
       durationRulerEnabled: false,
       homeServiceEnabled: false,
+      monthProgressEnabled: true,
+      whatsappConfirmationEnabled: false,
+      whatsappConfirmationTemplate: '',
+      whatsappConfirmationTemplates: [],
     });
   });
 
@@ -79,6 +87,10 @@ describe('AccountController', () => {
       flexibleDurationEnabled: false,
       durationRulerEnabled: true,
       homeServiceEnabled: false,
+      monthProgressEnabled: true,
+      whatsappConfirmationEnabled: false,
+      whatsappConfirmationTemplate: '',
+      whatsappConfirmationTemplates: [],
     });
   });
 
@@ -98,6 +110,10 @@ describe('AccountController', () => {
       flexibleDurationEnabled: false,
       durationRulerEnabled: true,
       homeServiceEnabled: false,
+      monthProgressEnabled: true,
+      whatsappConfirmationEnabled: false,
+      whatsappConfirmationTemplate: '',
+      whatsappConfirmationTemplates: [],
     });
   });
 
@@ -118,6 +134,10 @@ describe('AccountController', () => {
       flexibleDurationEnabled: true,
       durationRulerEnabled: true,
       homeServiceEnabled: false,
+      monthProgressEnabled: true,
+      whatsappConfirmationEnabled: false,
+      whatsappConfirmationTemplate: '',
+      whatsappConfirmationTemplates: [],
     });
   });
 
@@ -149,6 +169,230 @@ describe('AccountController', () => {
     expect(response.body.discountEnabled).toBe(true);
   });
 
+  it('dona desliga o faturado ate aqui e depois liga de novo', async () => {
+    const account = buildAccount({ discountEnabled: true });
+    User.findByPk.mockResolvedValue(account);
+
+    const off = await request(buildApp(OWNER))
+      .patch('/account/settings')
+      .send({ monthProgressEnabled: false })
+      .expect(200);
+
+    expect(account.update).toHaveBeenCalledWith({
+      settings: { discountEnabled: true, monthProgressEnabled: false },
+    });
+    expect(off.body.monthProgressEnabled).toBe(false);
+    expect(off.body.discountEnabled).toBe(true);
+
+    const on = await request(buildApp(OWNER))
+      .patch('/account/settings')
+      .send({ monthProgressEnabled: true })
+      .expect(200);
+
+    expect(on.body.monthProgressEnabled).toBe(true);
+  });
+
+  it('faturado ate aqui salvo com valor invalido volta a ficar ligado', async () => {
+    User.findByPk.mockResolvedValue(buildAccount({ monthProgressEnabled: 'nao' }));
+
+    const response = await request(buildApp(OWNER))
+      .get('/account/settings')
+      .expect(200);
+
+    expect(response.body.monthProgressEnabled).toBe(true);
+  });
+
+  describe('confirmacao pelo WhatsApp (api#85)', () => {
+    it('dona liga a confirmacao e salva a mensagem sem os espacos das pontas', async () => {
+      const account = buildAccount({ discountEnabled: true });
+      User.findByPk.mockResolvedValue(account);
+
+      const response = await request(buildApp(OWNER))
+        .patch('/account/settings')
+        .send({
+          whatsappConfirmationEnabled: true,
+          whatsappConfirmationTemplate: '  Oi, [Nome]! Confirma [Dia], às [Horário]?  ',
+        })
+        .expect(200);
+
+      expect(account.update).toHaveBeenCalledWith({
+        settings: {
+          discountEnabled: true,
+          whatsappConfirmationEnabled: true,
+          whatsappConfirmationTemplate: 'Oi, [Nome]! Confirma [Dia], às [Horário]?',
+        },
+      });
+      expect(response.body.whatsappConfirmationEnabled).toBe(true);
+      expect(response.body.whatsappConfirmationTemplate).toBe('Oi, [Nome]! Confirma [Dia], às [Horário]?');
+      expect(response.body.discountEnabled).toBe(true);
+    });
+
+    it('mensagem vazia volta ao texto padrao do app', async () => {
+      const account = buildAccount({ whatsappConfirmationTemplate: 'Texto antigo' });
+      User.findByPk.mockResolvedValue(account);
+
+      const response = await request(buildApp(OWNER))
+        .patch('/account/settings')
+        .send({ whatsappConfirmationTemplate: '   ' })
+        .expect(200);
+
+      expect(account.update).toHaveBeenCalledWith({
+        settings: { whatsappConfirmationTemplate: '' },
+      });
+      expect(response.body.whatsappConfirmationTemplate).toBe('');
+    });
+
+    it('aceita mensagem com 1000 caracteres e quebra de linha', async () => {
+      const template = `Oi, [Nome]!\n${'a'.repeat(988)}`;
+      expect(template).toHaveLength(1000);
+      User.findByPk.mockResolvedValue(buildAccount({}));
+
+      const response = await request(buildApp(OWNER))
+        .patch('/account/settings')
+        .send({ whatsappConfirmationTemplate: template })
+        .expect(200);
+
+      expect(response.body.whatsappConfirmationTemplate).toBe(template);
+    });
+
+    it('funcionaria le a mensagem que a dona salvou', async () => {
+      User.findByPk.mockResolvedValue(buildAccount({
+        whatsappConfirmationEnabled: true,
+        whatsappConfirmationTemplate: 'Oi, [Nome]!',
+      }));
+
+      const response = await request(buildApp(STAFF))
+        .get('/account/settings')
+        .expect(200);
+
+      expect(response.body.whatsappConfirmationEnabled).toBe(true);
+      expect(response.body.whatsappConfirmationTemplate).toBe('Oi, [Nome]!');
+    });
+
+    it('mensagem salva que nao e texto cai no padrao', async () => {
+      User.findByPk.mockResolvedValue(buildAccount({
+        whatsappConfirmationEnabled: 'sim',
+        whatsappConfirmationTemplate: 42,
+      }));
+
+      const response = await request(buildApp(OWNER))
+        .get('/account/settings')
+        .expect(200);
+
+      expect(response.body.whatsappConfirmationEnabled).toBe(false);
+      expect(response.body.whatsappConfirmationTemplate).toBe('');
+    });
+
+    it.each([
+      [{ whatsappConfirmationEnabled: 'true' }],
+      [{ whatsappConfirmationTemplate: 42 }],
+      [{ whatsappConfirmationTemplate: null }],
+      [{ whatsappConfirmationTemplate: true }],
+      [{ whatsappConfirmationTemplate: 'a'.repeat(1001) }],
+      [{ whatsappConfirmationEnabled: true, whatsappConfirmationTemplate: ['Oi'] }],
+    ])('recusa %j', async (body) => {
+      await request(buildApp(OWNER))
+        .patch('/account/settings')
+        .send(body)
+        .expect(400);
+
+      expect(User.findByPk).not.toHaveBeenCalled();
+    });
+
+    describe('varias mensagens', () => {
+      const studio = { id: 'padrao', name: 'Studio', text: 'Oi, [Nome]! Te espero [Dia], às [Horário].', use: 'default' };
+      const home = { id: 'domicilio', name: 'Domicílio', text: 'Oi, [Nome]! Chego [Dia], às [Horário].', use: 'home' };
+      const lash = { id: 'lash-1', name: 'Lash', text: 'Venha sem rímel, [Nome].', use: null };
+
+      it('dona salva a lista, com trim e so os campos conhecidos', async () => {
+        const account = buildAccount({ discountEnabled: true });
+        User.findByPk.mockResolvedValue(account);
+
+        const response = await request(buildApp(OWNER))
+          .patch('/account/settings')
+          .send({
+            whatsappConfirmationTemplates: [
+              { ...studio, name: '  Studio  ', text: `  ${studio.text}  `, extra: 'x' },
+              home,
+              { id: lash.id, name: lash.name, text: lash.text },
+            ],
+          })
+          .expect(200);
+
+        expect(account.update).toHaveBeenCalledWith({
+          settings: { discountEnabled: true, whatsappConfirmationTemplates: [studio, home, lash] },
+        });
+        expect(response.body.whatsappConfirmationTemplates).toEqual([studio, home, lash]);
+      });
+
+      it('lista vazia volta as mensagens padrao do app', async () => {
+        const account = buildAccount({ whatsappConfirmationTemplates: [studio] });
+        User.findByPk.mockResolvedValue(account);
+
+        const response = await request(buildApp(OWNER))
+          .patch('/account/settings')
+          .send({ whatsappConfirmationTemplates: [] })
+          .expect(200);
+
+        expect(response.body.whatsappConfirmationTemplates).toEqual([]);
+      });
+
+      it('lista salva invalida sai vazia, sem vazar', async () => {
+        User.findByPk.mockResolvedValue(buildAccount({
+          whatsappConfirmationTemplates: [{ id: 'x', name: 'Sem padrao', text: 'Oi', use: null }],
+        }));
+
+        const response = await request(buildApp(OWNER))
+          .get('/account/settings')
+          .expect(200);
+
+        expect(response.body.whatsappConfirmationTemplates).toEqual([]);
+      });
+
+      it('funcionaria le a lista da dona', async () => {
+        User.findByPk.mockResolvedValue(buildAccount({ whatsappConfirmationTemplates: [studio, home] }));
+
+        const response = await request(buildApp(STAFF))
+          .get('/account/settings')
+          .expect(200);
+
+        expect(response.body.whatsappConfirmationTemplates).toEqual([studio, home]);
+      });
+
+      it.each([
+        ['nao e lista', 'texto'],
+        ['mais de 5', [studio, home, lash, { ...lash, id: 'a' }, { ...lash, id: 'b' }, { ...lash, id: 'c' }]],
+        ['item que nao e objeto', [studio, 'oi']],
+        ['id invalido', [{ ...studio, id: 'Com Espaco' }]],
+        ['nome vazio', [{ ...studio, name: '   ' }]],
+        ['nome longo', [{ ...studio, name: 'a'.repeat(41) }]],
+        ['texto vazio', [{ ...studio, text: ' ' }]],
+        ['texto longo', [{ ...studio, text: 'a'.repeat(1001) }]],
+        ['uso desconhecido', [{ ...studio, use: 'vip' }]],
+        ['id repetido', [studio, { ...home, id: 'padrao' }]],
+        ['sem padrao', [home]],
+        ['duas padrao', [studio, { ...lash, use: 'default' }]],
+        ['dois de domicilio', [studio, home, { ...lash, use: 'home' }]],
+      ])('recusa lista com %s', async (_label, list) => {
+        await request(buildApp(OWNER))
+          .patch('/account/settings')
+          .send({ whatsappConfirmationTemplates: list })
+          .expect(400);
+
+        expect(User.findByPk).not.toHaveBeenCalled();
+      });
+    });
+
+    it('funcionaria nao altera a mensagem', async () => {
+      await request(buildApp(STAFF))
+        .patch('/account/settings')
+        .send({ whatsappConfirmationTemplate: 'Oi' })
+        .expect(403);
+
+      expect(User.findByPk).not.toHaveBeenCalled();
+    });
+  });
+
   it('funcionaria nao altera as preferencias', async () => {
     await request(buildApp(STAFF))
       .patch('/account/settings')
@@ -162,6 +406,7 @@ describe('AccountController', () => {
     [{ foo: true }],
     [{ discountEnabled: 'sim' }],
     [{ homeServiceEnabled: 'true' }],
+    [{ monthProgressEnabled: 0 }],
     [{ discountEnabled: true, foo: false }],
     [{}],
     [[true]],

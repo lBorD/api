@@ -21,6 +21,8 @@ import {
 import { formatServiceNames } from '../utils/serviceNames.js';
 
 const ALLOWED_STATUS = ['scheduled', 'canceled', 'completed'];
+// Situacao da confirmacao pelo WhatsApp (api#85), derivada das duas datas.
+const CONFIRMATION_STATES = ['not_sent', 'sent', 'confirmed'];
 const DEFAULT_DEPOSIT_RATE = 0.3;
 const MAX_DURATION_MINUTES = 12 * 60;
 const MAX_SERVICES_PER_APPOINTMENT = 20;
@@ -331,6 +333,42 @@ const toAuthorPayload = (user) => (
   user ? { id: user.id, name: getDisplayName(user) } : null
 );
 
+const toIsoOrNull = (value) => (value ? new Date(value).toISOString() : null);
+
+const getConfirmationStatus = (appointment) => {
+  if (appointment.confirmedAt) {
+    return 'confirmed';
+  }
+
+  return appointment.confirmationSentAt ? 'sent' : 'not_sent';
+};
+
+// O que gravar para levar a confirmacao ate `state`. "Desfazer" no app e so
+// pedir a situacao anterior.
+const buildConfirmationChanges = (appointment, state, now) => {
+  if (state === 'not_sent') {
+    return { confirmationSentAt: null, confirmedAt: null };
+  }
+
+  if (state === 'sent') {
+    // Desfazer o "Confirmou" mantem a hora em que a mensagem saiu. Fora isso,
+    // e um envio (ou um "Enviar de novo"), e vale a hora de agora.
+    const isUndoingConfirmation = Boolean(appointment.confirmedAt && appointment.confirmationSentAt);
+
+    return {
+      confirmationSentAt: isUndoingConfirmation ? appointment.confirmationSentAt : now,
+      confirmedAt: null,
+    };
+  }
+
+  // Confirmada. A cliente pode ter confirmado sem a mensagem ter saido pelo
+  // app; a hora do envio fica como estava.
+  return {
+    confirmationSentAt: appointment.confirmationSentAt ?? null,
+    confirmedAt: appointment.confirmedAt ?? now,
+  };
+};
+
 const toPayload = (appointment) => {
   const services = normalizeAppointmentServicesForPayload(appointment);
   const serviceIds = services.map((service) => service.serviceId);
@@ -349,6 +387,9 @@ const toPayload = (appointment) => {
     durationMinutes: Math.round((endAt.getTime() - startAt.getTime()) / (60 * 1000)),
     hasCustomDuration,
     clientId: appointment.clientId,
+    // Para a confirmacao pelo WhatsApp (api#85). Vem como foi cadastrado; o
+    // app valida e monta o link.
+    clientPhone: appointment.client?.phone || null,
     serviceId: serviceIds[0] || appointment.serviceId,
     serviceIds,
     services,
@@ -366,6 +407,9 @@ const toPayload = (appointment) => {
     status: appointment.status,
     isHomeService: appointment.isHomeService === true,
     archivedAt: appointment.archivedAt ? new Date(appointment.archivedAt).toISOString() : null,
+    confirmationStatus: getConfirmationStatus(appointment),
+    confirmationSentAt: toIsoOrNull(appointment.confirmationSentAt),
+    confirmedAt: toIsoOrNull(appointment.confirmedAt),
     notes: appointment.notes || '',
     googleEventId: appointment.googleEventId || null,
     googleCalendarId: appointment.googleCalendarId || null,
@@ -705,8 +749,16 @@ class AppointmentController {
 
       const googleSyncStatus = await getInitialGoogleSyncStatus(userId);
 
+      // A mensagem de confirmacao ja enviada citava o horario e a cliente de
+      // antes: mudar qualquer um dos dois volta para "nao enviada" (api#85).
+      const isConfirmationOutdated = (
+        nextStartAt.getTime() !== new Date(appointment.startAt).getTime()
+        || Number(nextClientId) !== Number(appointment.clientId)
+      );
+
       await sequelize.transaction(async (transaction) => {
         await appointment.update({
+          ...(isConfirmationOutdated ? { confirmationSentAt: null, confirmedAt: null } : {}),
           clientId: nextClientId,
           serviceId: services[0].id,
           startAt: nextStartAt,
@@ -813,6 +865,38 @@ class AppointmentController {
     } catch (error) {
       console.error('Erro ao arquivar agendamento:', error);
       return res.status(500).json({ error: 'Erro ao remover o agendamento da agenda.' });
+    }
+  }
+
+  // Envio assistido pelo WhatsApp (api#85): o app abre a conversa com a
+  // mensagem pronta e registra aqui o que a dona fez. Nao e edicao do
+  // atendimento: nao mexe em quem alterou nem dispara a sincronizacao do Google.
+  static async updateAppointmentConfirmation(req, res) {
+    try {
+      const userId = AppointmentController.getUserId(req);
+      const { id } = req.params;
+      const { state } = req.body || {};
+
+      if (!CONFIRMATION_STATES.includes(state)) {
+        return res.status(400).json({ error: `Situacao invalida. Use: ${CONFIRMATION_STATES.join(', ')}` });
+      }
+
+      const appointment = await Appointment.findOne({ where: { id, userId, archivedAt: null } });
+      if (!appointment) {
+        return res.status(404).json({ error: 'Agendamento nao encontrado.' });
+      }
+
+      if (appointment.status !== 'scheduled') {
+        return res.status(409).json({ error: 'Somente atendimentos agendados podem ser confirmados.' });
+      }
+
+      await appointment.update(buildConfirmationChanges(appointment, state, new Date()));
+
+      const updated = await loadAppointmentWithRelations(appointment.id, userId);
+      return res.status(200).json(toPayload(updated));
+    } catch (error) {
+      console.error('Erro ao atualizar confirmacao:', error);
+      return res.status(500).json({ error: 'Erro ao atualizar a confirmacao do agendamento.' });
     }
   }
 

@@ -11,6 +11,7 @@ router.post('/', AppointmentController.createAppointment);
 router.patch('/:id', AppointmentController.updateAppointment);
 router.patch('/:id/status', AppointmentController.updateAppointmentStatus);
 router.patch('/:id/archive', AppointmentController.archiveAppointment);
+router.patch('/:id/confirmation', AppointmentController.updateAppointmentConfirmation);
 
 export default router;
 

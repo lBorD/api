@@ -26,6 +26,7 @@ app.post('/appointments', AppointmentController.createAppointment);
 app.patch('/appointments/:id', AppointmentController.updateAppointment);
 app.patch('/appointments/:id/status', AppointmentController.updateAppointmentStatus);
 app.patch('/appointments/:id/archive', AppointmentController.archiveAppointment);
+app.patch('/appointments/:id/confirmation', AppointmentController.updateAppointmentConfirmation);
 
 const service = {
   id: 2,
@@ -1353,6 +1354,267 @@ describe('AppointmentController', () => {
 
       expect(response.body.error).toBe('Limite de 20 servicos por agendamento.');
       expect(Appointment.create).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('confirmacao pelo WhatsApp (api#85)', () => {
+    const SENT_AT = new Date('2026-05-31T18:00:00.000Z');
+    const CONFIRMED_AT = new Date('2026-05-31T19:30:00.000Z');
+
+    // O mesmo objeto atende as duas buscas da rota: a do atendimento e a que
+    // carrega as relacoes para a resposta. O `update` grava nele.
+    const configureConfirmationMocks = (stored = {}) => {
+      const appointment = {
+        ...buildLoadedAppointment(0),
+        client: { id: 1, name: 'Ana', lastName: 'Silva', phone: '+55 (11) 98765-4321' },
+        confirmationSentAt: null,
+        confirmedAt: null,
+        ...stored,
+      };
+      appointment.update = jest.fn(async (values) => Object.assign(appointment, values));
+      Appointment.findOne.mockResolvedValue(appointment);
+      return appointment;
+    };
+
+    const patchConfirmation = (state) => request(app)
+      .patch('/appointments/10/confirmation')
+      .send({ state });
+
+    it('listagem devolve o telefone da cliente e a situacao nao enviada', async () => {
+      Appointment.findAll.mockResolvedValue([
+        {
+          ...buildLoadedAppointment(0),
+          client: { id: 1, name: 'Ana', lastName: 'Silva', phone: '+55 (11) 98765-4321' },
+        },
+        { ...buildLoadedAppointment(0), id: 11, client: { id: 2, name: 'Bia', phone: null } },
+      ]);
+
+      const response = await request(app)
+        .get('/appointments?from=2026-06-01T00:00:00.000Z&to=2026-06-02T00:00:00.000Z')
+        .expect(200);
+
+      expect(response.body[0]).toEqual(expect.objectContaining({
+        clientPhone: '+55 (11) 98765-4321',
+        confirmationStatus: 'not_sent',
+        confirmationSentAt: null,
+        confirmedAt: null,
+      }));
+      expect(response.body[1].clientPhone).toBeNull();
+    });
+
+    it('listagem devolve as datas e a situacao confirmada', async () => {
+      Appointment.findAll.mockResolvedValue([{
+        ...buildLoadedAppointment(0),
+        confirmationSentAt: SENT_AT,
+        confirmedAt: CONFIRMED_AT,
+      }]);
+
+      const response = await request(app)
+        .get('/appointments?from=2026-06-01T00:00:00.000Z&to=2026-06-02T00:00:00.000Z')
+        .expect(200);
+
+      expect(response.body[0]).toEqual(expect.objectContaining({
+        confirmationStatus: 'confirmed',
+        confirmationSentAt: SENT_AT.toISOString(),
+        confirmedAt: CONFIRMED_AT.toISOString(),
+      }));
+    });
+
+    it('marca como enviada com a hora de agora', async () => {
+      const appointment = configureConfirmationMocks();
+
+      const response = await patchConfirmation('sent').expect(200);
+
+      expect(appointment.update).toHaveBeenCalledWith({
+        confirmationSentAt: expect.any(Date),
+        confirmedAt: null,
+      });
+      expect(response.body.confirmationStatus).toBe('sent');
+      expect(response.body.confirmationSentAt).toEqual(expect.any(String));
+    });
+
+    it('enviar de novo atualiza a hora do envio', async () => {
+      const appointment = configureConfirmationMocks({ confirmationSentAt: SENT_AT });
+
+      await patchConfirmation('sent').expect(200);
+
+      const [changes] = appointment.update.mock.calls[0];
+      expect(changes.confirmationSentAt.getTime()).toBeGreaterThan(SENT_AT.getTime());
+    });
+
+    it('marca como confirmada mantendo a hora do envio', async () => {
+      const appointment = configureConfirmationMocks({ confirmationSentAt: SENT_AT });
+
+      const response = await patchConfirmation('confirmed').expect(200);
+
+      expect(appointment.update).toHaveBeenCalledWith({
+        confirmationSentAt: SENT_AT,
+        confirmedAt: expect.any(Date),
+      });
+      expect(response.body.confirmationStatus).toBe('confirmed');
+      expect(response.body.confirmationSentAt).toBe(SENT_AT.toISOString());
+    });
+
+    it('confirma mesmo sem envio pelo app', async () => {
+      const appointment = configureConfirmationMocks();
+
+      const response = await patchConfirmation('confirmed').expect(200);
+
+      expect(appointment.update).toHaveBeenCalledWith({
+        confirmationSentAt: null,
+        confirmedAt: expect.any(Date),
+      });
+      expect(response.body.confirmationStatus).toBe('confirmed');
+    });
+
+    it('confirmar de novo nao troca a hora da confirmacao', async () => {
+      const appointment = configureConfirmationMocks({
+        confirmationSentAt: SENT_AT,
+        confirmedAt: CONFIRMED_AT,
+      });
+
+      await patchConfirmation('confirmed').expect(200);
+
+      expect(appointment.update).toHaveBeenCalledWith({
+        confirmationSentAt: SENT_AT,
+        confirmedAt: CONFIRMED_AT,
+      });
+    });
+
+    it('desfazer o confirmou volta para enviada sem trocar a hora do envio', async () => {
+      const appointment = configureConfirmationMocks({
+        confirmationSentAt: SENT_AT,
+        confirmedAt: CONFIRMED_AT,
+      });
+
+      const response = await patchConfirmation('sent').expect(200);
+
+      expect(appointment.update).toHaveBeenCalledWith({
+        confirmationSentAt: SENT_AT,
+        confirmedAt: null,
+      });
+      expect(response.body.confirmationStatus).toBe('sent');
+      expect(response.body.confirmationSentAt).toBe(SENT_AT.toISOString());
+    });
+
+    it('desfazer o envio volta para nao enviada', async () => {
+      const appointment = configureConfirmationMocks({ confirmationSentAt: SENT_AT });
+
+      const response = await patchConfirmation('not_sent').expect(200);
+
+      expect(appointment.update).toHaveBeenCalledWith({
+        confirmationSentAt: null,
+        confirmedAt: null,
+      });
+      expect(response.body.confirmationStatus).toBe('not_sent');
+    });
+
+    it('nao conta como edicao: nao grava quem alterou nem sincroniza com o Google', async () => {
+      const appointment = configureConfirmationMocks({ googleSyncStatus: 'synced' });
+
+      await patchConfirmation('sent').expect(200);
+
+      const [changes] = appointment.update.mock.calls[0];
+      expect(Object.keys(changes).sort()).toEqual(['confirmationSentAt', 'confirmedAt']);
+      expect(global.fetch).not.toHaveBeenCalled();
+    });
+
+    it('busca so na conta e fora dos arquivados', async () => {
+      configureConfirmationMocks();
+
+      await patchConfirmation('sent').expect(200);
+
+      expect(Appointment.findOne).toHaveBeenCalledWith({
+        where: { id: '10', userId: 1, archivedAt: null },
+      });
+    });
+
+    it.each([
+      ['vazio', ''],
+      ['desconhecido', 'ok'],
+      ['nulo', null],
+      ['ausente', undefined],
+    ])('recusa situacao invalida (%s)', async (_label, state) => {
+      const appointment = configureConfirmationMocks();
+
+      await request(app)
+        .patch('/appointments/10/confirmation')
+        .send(state === undefined ? {} : { state })
+        .expect(400);
+
+      expect(appointment.update).not.toHaveBeenCalled();
+    });
+
+    it.each(['canceled', 'completed'])('recusa atendimento %s', async (status) => {
+      const appointment = configureConfirmationMocks({ status });
+
+      await patchConfirmation('sent').expect(409);
+
+      expect(appointment.update).not.toHaveBeenCalled();
+    });
+
+    it('devolve 404 para atendimento que nao e da conta', async () => {
+      Appointment.findOne.mockResolvedValue(null);
+
+      await patchConfirmation('sent').expect(404);
+    });
+
+    describe('na edicao do atendimento', () => {
+      const configureEdit = (stored = {}) => configureUpdateMocks({
+        snapshotRows: [snapshotOfService],
+        catalogServices: [service],
+        stored: {
+          startAt: new Date('2026-06-01T14:00:00.000Z'),
+          confirmationSentAt: SENT_AT,
+          confirmedAt: CONFIRMED_AT,
+          ...stored,
+        },
+      });
+
+      it('mudar o horario volta a confirmacao para nao enviada', async () => {
+        const appointment = configureEdit();
+
+        await request(app)
+          .patch('/appointments/10')
+          .send({ startAt: '2026-06-01T16:00:00.000Z' })
+          .expect(200);
+
+        expect(appointment.update).toHaveBeenCalledWith(
+          expect.objectContaining({ confirmationSentAt: null, confirmedAt: null }),
+          expect.any(Object),
+        );
+      });
+
+      it('trocar a cliente volta a confirmacao para nao enviada', async () => {
+        const appointment = configureEdit();
+
+        await request(app)
+          .patch('/appointments/10')
+          .send({ clientId: 2 })
+          .expect(200);
+
+        expect(appointment.update).toHaveBeenCalledWith(
+          expect.objectContaining({ confirmationSentAt: null, confirmedAt: null }),
+          expect.any(Object),
+        );
+      });
+
+      it.each([
+        ['so a observacao', { notes: 'Trazer foto de referencia' }],
+        ['o mesmo horario reenviado', { startAt: '2026-06-01T14:00:00.000Z', clientId: '1' }],
+        ['o sinal', { depositAmount: 50 }],
+      ])('mexer em %s preserva a confirmacao', async (_label, body) => {
+        const appointment = configureEdit();
+
+        await request(app)
+          .patch('/appointments/10')
+          .send(body)
+          .expect(200);
+
+        const [changes] = appointment.update.mock.calls[0];
+        expect(changes).not.toHaveProperty('confirmationSentAt');
+        expect(changes).not.toHaveProperty('confirmedAt');
+      });
     });
   });
 });
