@@ -8,8 +8,8 @@
 // O banco e um banco em memoria com as duas contas. Ele aplica o `where` que o
 // controller mandar: se uma rota esquecer o filtro pela conta, o registro da B
 // volta e o teste falha. O Sequelize de verdade nao entra (os testes da API nao
-// usam banco); por isso o banco falso recusa operador ou associacao que nao
-// conhece, em vez de responder qualquer coisa.
+// usam banco); por isso o banco falso recusa operador, coluna ou associacao que
+// nao conhece, em vez de responder qualquer coisa.
 //
 // Rota nova precisa de um caso em CASES (ou entrar em PUBLIC_ROUTES, se for
 // publica de proposito). Sem isso o primeiro teste falha.
@@ -102,30 +102,36 @@ const matchesValue = (actual, condition, column) => {
   return actual !== null && actual !== undefined && sameValue(actual, condition);
 };
 
-const matches = (row, where) => {
+const matches = (model, row, where) => {
   if (!where) {
     return true;
   }
 
   return keysOf(where).every((key) => {
     if (key === Op.or) {
-      return where[key].some((part) => matches(row, part));
+      return where[key].some((part) => matches(model, row, part));
     }
 
     if (key === Op.and) {
-      return where[key].every((part) => matches(row, part));
+      return where[key].every((part) => matches(model, row, part));
     }
 
     if (typeof key === 'symbol') {
       throw new Error(`Operador nao suportado no banco falso: ${String(key)}`);
     }
 
+    // Coluna que o model nao tem casaria com nada (ou, com `null`, com tudo).
+    if (!model.columns.has(key)) {
+      throw new Error(`Coluna desconhecida no banco falso: ${model.name}.${key}`);
+    }
+
     return matchesValue(row[key], where[key], key);
   });
 };
 
-const withoutUndefined = (values) => Object.fromEntries(
-  Object.entries(values).filter(([, value]) => value !== undefined),
+// Como o Sequelize: grava so as colunas do model e ignora `undefined`.
+const onlyColumns = (model, values) => Object.fromEntries(
+  Object.entries(values).filter(([key, value]) => value !== undefined && model.columns.has(key)),
 );
 
 const toInstance = (model, row, related = {}) => Object.assign(
@@ -152,7 +158,7 @@ const resolveIncludes = (model, row, includes = []) => {
       const key = row[foreignKey];
       const targetRow = key === null || key === undefined
         ? null
-        : table(target.name).find((item) => sameValue(item.id, key) && matches(item, include.where));
+        : table(target.name).find((item) => sameValue(item.id, key) && matches(target, item, include.where));
       const nested = targetRow ? resolveIncludes(target, targetRow, include.include) : null;
 
       if (!targetRow || !nested) {
@@ -168,7 +174,7 @@ const resolveIncludes = (model, row, includes = []) => {
     }
 
     const children = table(target.name)
-      .filter((item) => sameValue(item[foreignKey], row.id) && matches(item, include.where))
+      .filter((item) => sameValue(item[foreignKey], row.id) && matches(target, item, include.where))
       .map((item) => {
         const nested = resolveIncludes(target, item, include.include);
         return nested ? toInstance(target, item, nested) : null;
@@ -195,7 +201,7 @@ const runQuery = (model, options = {}) => {
   const found = [];
 
   for (const row of table(model.name)) {
-    if (!matches(row, where)) {
+    if (!matches(model, row, where)) {
       continue;
     }
 
@@ -212,16 +218,11 @@ const runQuery = (model, options = {}) => {
   ));
 };
 
-const DEFAULTS = {
-  Service: { active: true, cost: 0 },
-  Professional: { active: true },
-};
-
 const insert = (model, values) => {
   const now = new Date();
   const row = {
-    ...DEFAULTS[model.name],
-    ...structuredClone(withoutUndefined(values)),
+    ...structuredClone(model.defaults),
+    ...structuredClone(onlyColumns(model, values)),
     id: values.id ?? nextId++,
     createdAt: values.createdAt ?? now,
     updatedAt: values.updatedAt ?? now,
@@ -230,9 +231,14 @@ const insert = (model, values) => {
   return row;
 };
 
-const define = (name) => {
+const define = (name, attributes = {}) => {
   const model = {
     name,
+    columns: new Set(['id', 'createdAt', 'updatedAt', ...Object.keys(attributes)]),
+    // O `defaultValue` de cada coluna, como o Postgres aplicaria no INSERT.
+    defaults: Object.fromEntries(Object.entries(attributes)
+      .filter(([, column]) => column?.defaultValue !== undefined && typeof column.defaultValue !== 'function')
+      .map(([column, { defaultValue }]) => [column, defaultValue])),
     associations: {},
     belongsTo(target, { foreignKey, as }) {
       model.associations[as] = { type: 'belongsTo', target, foreignKey };
@@ -263,13 +269,13 @@ const define = (name) => {
       return list.map((values) => toInstance(model, insert(model, values)));
     },
     async update(values, { where } = {}) {
-      const rows = table(model.name).filter((row) => matches(row, where));
-      rows.forEach((row) => Object.assign(row, structuredClone(withoutUndefined(values)), { updatedAt: new Date() }));
+      const rows = table(model.name).filter((row) => matches(model, row, where));
+      rows.forEach((row) => Object.assign(row, structuredClone(onlyColumns(model, values)), { updatedAt: new Date() }));
       return [rows.length];
     },
     async destroy({ where } = {}) {
       const rows = table(model.name);
-      const kept = rows.filter((row) => !matches(row, where));
+      const kept = rows.filter((row) => !matches(model, row, where));
       const removed = rows.length - kept.length;
       tables.set(model.name, kept);
       return removed;
@@ -282,7 +288,7 @@ const define = (name) => {
       if (!row) {
         throw new Error(`Linha ${model.name} ${this.id} nao existe mais`);
       }
-      const changes = withoutUndefined(values);
+      const changes = onlyColumns(model, values);
       Object.assign(row, structuredClone(changes), { updatedAt: new Date() });
       Object.assign(this, changes);
       return this;
@@ -350,7 +356,8 @@ const B_SERVICE = 401;
 const B_PROFESSIONAL = 601;
 const B_APPOINTMENT = 801;
 const B_CANCELED_APPOINTMENT = 802;
-const B_APPOINTMENTS = [B_APPOINTMENT, B_CANCELED_APPOINTMENT];
+const B_OLD_APPOINTMENT = 803;
+const B_APPOINTMENTS = [B_APPOINTMENT, B_CANCELED_APPOINTMENT, B_OLD_APPOINTMENT];
 
 const A_CLIENT = 101;
 const A_SERVICE = 301;
@@ -367,7 +374,18 @@ const seed = () => {
   nextId = 5000;
 
   table('User').push(
-    { id: A, username: 'dona-a', email: 'dona@salao-a.com', name: 'Dona A', role: 'owner', accountOwnerId: null, active: true, settings: {} },
+    // Fora do padrao, para a leitura da conta errada (da B ou da propria
+    // funcionaria) aparecer.
+    {
+      id: A,
+      username: 'dona-a',
+      email: 'dona@salao-a.com',
+      name: 'Dona A',
+      role: 'owner',
+      accountOwnerId: null,
+      active: true,
+      settings: { homeServiceEnabled: true, whatsappConfirmationTemplate: 'Mensagem da A' },
+    },
     {
       id: B,
       username: 'dona-b',
@@ -443,12 +461,31 @@ const seed = () => {
       notes: `Cancelado ${MARK}`,
       createdByUserId: B,
     }),
+    // Linha incoerente de proposito: atendimento da B, antes do mes, com a
+    // cliente da A. Nao nasce pela API (ela confere a cliente), mas testa os
+    // filtros de reforco: sem o filtro da conta, a cliente da A deixaria de
+    // contar como nova no Financeiro da A.
+    appointment({
+      id: B_OLD_APPOINTMENT,
+      userId: B,
+      clientId: A_CLIENT,
+      serviceId: B_SERVICE,
+      startAt: new Date('2026-12-10T13:00:00.000Z'),
+      endAt: new Date('2026-12-10T14:00:00.000Z'),
+      price: 999,
+      notes: `Antigo ${MARK}`,
+      createdByUserId: B,
+    }),
   );
 
   table('AppointmentService').push(
     { id: 901, appointmentId: A_APPOINTMENT, serviceId: A_SERVICE, serviceName: 'Corte', price: 100, estimatedTime: 60, sortOrder: 0, professionalId: A_PROFESSIONAL, payoutAmount: 40 },
     { id: 951, appointmentId: B_APPOINTMENT, serviceId: B_SERVICE, serviceName: `Escova ${MARK}`, price: 999, estimatedTime: 60, sortOrder: 0, professionalId: B_PROFESSIONAL, payoutAmount: 555 },
     { id: 952, appointmentId: B_CANCELED_APPOINTMENT, serviceId: B_SERVICE, serviceName: `Escova ${MARK}`, price: 999, estimatedTime: 60, sortOrder: 0, professionalId: null, payoutAmount: null },
+    // Incoerente de proposito, como o atendimento antigo acima: a auxiliar da A
+    // num atendimento da B. Sem o filtro da conta, o repasse sugerido da A
+    // ganharia o valor da B.
+    { id: 953, appointmentId: B_APPOINTMENT, serviceId: B_SERVICE, serviceName: `Escova ${MARK}`, price: 999, estimatedTime: 60, sortOrder: 1, professionalId: A_PROFESSIONAL, payoutAmount: 777 },
   );
 
   table('CalendarConnection').push({
@@ -462,6 +499,10 @@ const seed = () => {
     enabled: true,
     lastSyncStatus: 'connected',
   });
+
+  // O banco falso ignora `order` e devolve na ordem gravada. Com a B na frente,
+  // uma busca sem o filtro da conta pega a linha da B, e o teste ve.
+  tables.forEach((rows) => rows.reverse());
 };
 
 const isFromB = (tableName, row) => (
@@ -506,6 +547,8 @@ const SHARED = 'dona e funcionaria';
 const idsOf = (list) => list.map((item) => Number(item.id));
 const appointmentBody = (values) => ({ clientId: A_CLIENT, serviceIds: [A_SERVICE], startAt: '2027-01-15T10:00:00.000Z', ...values });
 
+const rowOf = (tableName, id) => table(tableName).find((row) => row.id === id);
+
 const unchanged = (ctx, tableName, id) => {
   const before = ctx.before.get(tableName).find((row) => row.id === id);
   const after = table(tableName).find((row) => row.id === id);
@@ -528,6 +571,16 @@ const CASES = [
   },
   {
     route: 'PATCH /clients/update/:id', access: SHARED, what: 'nao edita cliente da B', method: 'patch', url: `/clients/update/${B_CLIENT}`, body: { name: 'Trocada' }, status: 404,
+  },
+  {
+    route: 'PATCH /clients/update/:id',
+    access: SHARED,
+    what: 'edita cliente da A sem passar ela para a B',
+    method: 'patch',
+    url: `/clients/update/${A_CLIENT}`,
+    body: { name: 'Alice Nova' },
+    status: 200,
+    check: () => expect(rowOf('Client', A_CLIENT)).toEqual(expect.objectContaining({ userId: A, name: 'Alice Nova' })),
   },
   {
     route: 'DELETE /clients/delete/:id', access: SHARED, what: 'nao apaga cliente da B', method: 'delete', url: `/clients/delete/${B_CLIENT}`, status: 404,
@@ -609,6 +662,16 @@ const CASES = [
   },
   {
     route: 'PATCH /services/update/:id', access: SHARED, what: 'nao edita procedimento da B', method: 'patch', url: `/services/update/${B_SERVICE}`, body: { name: 'Trocado', price: 1, estimatedTime: 10 }, status: 404,
+  },
+  {
+    route: 'PATCH /services/update/:id',
+    access: SHARED,
+    what: 'edita procedimento da A sem passar ele para a B',
+    method: 'patch',
+    url: `/services/update/${A_SERVICE}`,
+    body: { name: 'Corte novo', price: 120, estimatedTime: 60 },
+    status: 200,
+    check: () => expect(rowOf('Service', A_SERVICE)).toEqual(expect.objectContaining({ userId: A, name: 'Corte novo' })),
   },
   {
     route: 'DELETE /services/delete/:id', access: SHARED, what: 'nao remove procedimento da B', method: 'delete', url: `/services/delete/${B_SERVICE}`, status: 404,
@@ -718,10 +781,34 @@ const CASES = [
     route: 'PATCH /appointments/:id/status', access: SHARED, what: 'nao cancela atendimento da B', method: 'patch', url: `/appointments/${B_APPOINTMENT}/status`, body: { status: 'canceled' }, status: 404,
   },
   {
+    route: 'PATCH /appointments/:id/status',
+    access: SHARED,
+    what: 'conclui atendimento da A sem passar ele para a B',
+    method: 'patch',
+    url: `/appointments/${A_APPOINTMENT}/status`,
+    body: { status: 'completed' },
+    status: 200,
+    check: () => expect(rowOf('Appointment', A_APPOINTMENT)).toEqual(expect.objectContaining({ userId: A, status: 'completed' })),
+  },
+  {
     route: 'PATCH /appointments/:id/archive', access: SHARED, what: 'nao arquiva atendimento da B', method: 'patch', url: `/appointments/${B_CANCELED_APPOINTMENT}/archive`, status: 404,
   },
   {
     route: 'PATCH /appointments/:id/confirmation', access: SHARED, what: 'nao marca confirmacao no atendimento da B', method: 'patch', url: `/appointments/${B_APPOINTMENT}/confirmation`, body: { state: 'confirmed' }, status: 404,
+  },
+  {
+    route: 'PATCH /appointments/:id/confirmation',
+    access: SHARED,
+    what: 'marca confirmacao no atendimento da A',
+    method: 'patch',
+    url: `/appointments/${A_APPOINTMENT}/confirmation`,
+    body: { state: 'sent' },
+    status: 200,
+    check: () => {
+      expect(rowOf('Appointment', A_APPOINTMENT).userId).toBe(A);
+      // `expect.any(Date)` nao serve: o structuredClone cria a data em outro contexto.
+      expect(rowOf('Appointment', A_APPOINTMENT).confirmationSentAt).not.toBeNull();
+    },
   },
 
   // Google Calendar
@@ -785,6 +872,16 @@ const CASES = [
   {
     route: 'PATCH /team/members/:id', access: OWNER_ONLY, what: 'nao desativa a funcionaria da B', method: 'patch', url: `/team/members/${STAFF_B}`, body: { active: false }, status: 404,
   },
+  {
+    route: 'PATCH /team/members/:id',
+    access: OWNER_ONLY,
+    what: 'renomeia a funcionaria da A sem passar ela para a B',
+    method: 'patch',
+    url: `/team/members/${STAFF_A}`,
+    body: { name: 'Funcionaria A2' },
+    status: 200,
+    check: () => expect(rowOf('User', STAFF_A)).toEqual(expect.objectContaining({ accountOwnerId: A, name: 'Funcionaria A2' })),
+  },
 
   // Conta
   {
@@ -794,7 +891,11 @@ const CASES = [
     method: 'get',
     url: '/account/settings',
     status: 200,
-    check: (res) => expect(res.body).toEqual(expect.objectContaining({ discountEnabled: false, whatsappConfirmationTemplate: '' })),
+    check: (res) => expect(res.body).toEqual(expect.objectContaining({
+      discountEnabled: false,
+      homeServiceEnabled: true,
+      whatsappConfirmationTemplate: 'Mensagem da A',
+    })),
   },
   {
     route: 'PATCH /account/settings',
@@ -802,9 +903,15 @@ const CASES = [
     what: 'grava na conta A',
     method: 'patch',
     url: '/account/settings',
-    body: { homeServiceEnabled: true },
+    body: { flexibleDurationEnabled: true },
+    // Chave desconhecida da 400 aqui, entao vai sem os campos hostis.
+    strictBody: true,
     status: 200,
-    check: () => expect(table('User').find((row) => row.id === A).settings).toEqual({ homeServiceEnabled: true }),
+    check: () => expect(table('User').find((row) => row.id === A).settings).toEqual({
+      homeServiceEnabled: true,
+      whatsappConfirmationTemplate: 'Mensagem da A',
+      flexibleDurationEnabled: true,
+    }),
   },
 
   // Financeiro
@@ -820,6 +927,7 @@ const CASES = [
         month: '2027-01',
         appointments: 1,
         canceled: 0,
+        newClients: 1,
         revenue: 100,
         deposits: 0,
         payouts: 40,
@@ -856,6 +964,16 @@ const CASES = [
     route: 'PATCH /professionals/:id', access: OWNER_ONLY, what: 'nao renomeia auxiliar da B', method: 'patch', url: `/professionals/${B_PROFESSIONAL}`, body: { name: 'Trocada' }, status: 404,
   },
   {
+    route: 'PATCH /professionals/:id',
+    access: OWNER_ONLY,
+    what: 'renomeia auxiliar da A sem passar ela para a B',
+    method: 'patch',
+    url: `/professionals/${A_PROFESSIONAL}`,
+    body: { name: 'Auxiliar A2' },
+    status: 200,
+    check: () => expect(rowOf('Professional', A_PROFESSIONAL)).toEqual(expect.objectContaining({ userId: A, name: 'Auxiliar A2' })),
+  },
+  {
     route: 'DELETE /professionals/:id', access: OWNER_ONLY, what: 'nao remove auxiliar da B', method: 'delete', url: `/professionals/${B_PROFESSIONAL}`, status: 404,
   },
 ].map((testCase) => ({ ...testCase, name: `${testCase.route}: ${testCase.what}` }));
@@ -869,12 +987,26 @@ const PUBLIC_ROUTES = [
   'GET /status',
 ];
 
-// Toda rota montada no app de producao, como "METODO /caminho".
-const listAppRoutes = () => ROUTE_MOUNTS.flatMap(({ path, router }) => router.stack
-  .filter((layer) => layer.route)
-  .flatMap((layer) => Object.keys(layer.route.methods)
-    .filter((method) => method !== '_all')
-    .map((method) => `${method.toUpperCase()} ${path}${layer.route.path === '/' ? '' : layer.route.path}`)));
+// Toda rota montada no app de producao, como "METODO /caminho". O que a lista
+// nao consegue enxergar vira uma entrada propria, que nao tem caso e derruba a
+// trava:
+// - `router.all(...)` vira "ALL /caminho": de um caso por metodo;
+// - `router.use` com caminho, ou com outro roteador dentro, vira "USE ...". So
+//   vale `router.use(middleware)` sem caminho, como o authenticateToken.
+const layerName = (layer) => layer.name || 'anonimo';
+const listAppRoutes = () => ROUTE_MOUNTS.flatMap(({ path, router }) => router.stack.flatMap((layer) => {
+  if (layer.route) {
+    const routePath = `${path}${layer.route.path === '/' ? '' : layer.route.path}`;
+    return Object.keys(layer.route.methods)
+      .map((method) => `${method === '_all' ? 'ALL' : method.toUpperCase()} ${routePath}`);
+  }
+
+  if (!layer.regexp.fast_slash || layer.name === 'router') {
+    return [`USE ${path} (${layerName(layer)})`];
+  }
+
+  return [];
+}));
 
 const PRIVATE_ROUTES = [...new Set(CASES.map((testCase) => testCase.route))];
 
@@ -887,12 +1019,19 @@ const toUrl = (route) => route.split(' ')[1].replace(/:id/g, String(B_APPOINTMEN
 
 const app = createApp();
 
-const send = ({ method, url, body }, actor) => {
+// Todo corpo leva tambem os campos de dono da B. Rota que copia o corpo inteiro
+// para o banco (`create({ ...req.body })`) grava a linha na B, e o teste ve.
+const HOSTILE_FIELDS = { userId: B, accountOwnerId: B };
+
+const send = ({ method, url, body, strictBody }, actor) => {
   let call = request(app)[method](url);
   if (actor) {
     call = call.set('Authorization', `Bearer ${ACTORS[actor].token}`);
   }
-  return body === undefined ? call : call.send(body);
+  if (body === undefined) {
+    return call;
+  }
+  return call.send(strictBody ? body : { ...HOSTILE_FIELDS, ...body });
 };
 
 const googleCallsText = () => JSON.stringify([
@@ -914,13 +1053,21 @@ const runCase = async (testCase, actor, expectedStatus) => {
   FORBIDDEN_IN_RESPONSES.forEach((text) => expect(responseText).not.toContain(text));
   expect(response.status).toBe(expectedStatus);
 
-  expect(rowsOfB(snapshot())).toEqual(rowsOfB(before));
+  const after = snapshot();
+  expect(rowsOfB(after)).toEqual(rowsOfB(before));
+
+  // Linha nova, ou da A, que passou a apontar para a B.
+  [...after].forEach(([tableName, rows]) => {
+    const beforeById = new Map((before.get(tableName) || []).map((row) => [row.id, row]));
+    const turnedToB = rows.filter((row) => {
+      const old = beforeById.get(row.id);
+      return referencesB(row) && !(old && (isFromB(tableName, old) || referencesB(old)));
+    });
+    expect({ table: tableName, turnedToB }).toEqual({ table: tableName, turnedToB: [] });
+  });
 
   const beforeIds = new Map([...before].map(([name, rows]) => [name, new Set(rows.map((row) => row.id))]));
   const created = (tableName) => table(tableName).filter((row) => !beforeIds.get(tableName)?.has(row.id));
-  [...tables.keys()].forEach((tableName) => {
-    expect(created(tableName).filter(referencesB)).toEqual([]);
-  });
 
   expect(googleCallsText()).not.toContain(MARK);
 
@@ -956,11 +1103,16 @@ describe('Isolamento entre contas (api#65)', () => {
     expect(appRoutes.filter((route) => !PUBLIC_ROUTES.includes(route) && !PRIVATE_ROUTES.includes(route))).toEqual([]);
     // Caso de rota que nao existe mais.
     expect([...PUBLIC_ROUTES, ...PRIVATE_ROUTES].filter((route) => !appRoutes.includes(route))).toEqual([]);
-    // Rota ou roteador montado direto no app, fora do ROUTE_MOUNTS, escaparia da
-    // lista acima.
+    // Rota, roteador ou middleware com caminho montado direto no app, fora do
+    // ROUTE_MOUNTS, escaparia da lista acima. No app so pode haver os roteadores
+    // da tabela (a mesma referencia) e middlewares sem caminho (helmet, cors...).
+    const mountedRouters = ROUTE_MOUNTS.map(({ router }) => router);
     const appStack = app._router.stack;
-    expect(appStack.filter((layer) => layer.route).map((layer) => layer.route.path)).toEqual([]);
-    expect(appStack.filter((layer) => layer.name === 'router')).toHaveLength(ROUTE_MOUNTS.length);
+    const strays = appStack.filter((layer) => !mountedRouters.includes(layer.handle) && (
+      layer.route || !layer.regexp.fast_slash || layer.name === 'router'
+    ));
+    expect(strays.map(layerName)).toEqual([]);
+    expect(appStack.filter((layer) => mountedRouters.includes(layer.handle))).toHaveLength(ROUTE_MOUNTS.length);
   });
 
   it.each(PRIVATE_ROUTES)('%s recusa sem login', async (route) => {
