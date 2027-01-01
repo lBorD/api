@@ -38,6 +38,12 @@ class AccountController {
       // Objeto novo a cada gravacao: o Sequelize so percebe mudanca em JSONB
       // quando a referencia muda. Chaves que esta versao nao conhece ficam.
       const settings = { ...(account.settings || {}), ...changes };
+      if (changes.financeDisplay) {
+        settings.financeDisplay = {
+          ...resolveAccountSettings(account.settings).financeDisplay,
+          ...changes.financeDisplay,
+        };
+      }
       await account.update({ settings });
 
       return res.status(200).json(resolveAccountSettings(settings));

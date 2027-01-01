@@ -6,6 +6,17 @@
 // e texto, entao cada chave declara o proprio tipo.
 const ACCOUNT_SETTINGS_SCHEMA = Object.freeze({
   discountEnabled: { type: 'boolean', default: false },
+  financeDisplay: { type: 'financeDisplay', default: {
+    comparePreviousYear: true,
+    monthlyChart: true,
+    yearAccumulated: true,
+    dayByDay: true,
+    monthProgressSignals: true,
+    monthProgressNetUpcoming: false,
+    summaryNet: false,
+    clientData: false,
+    hideValues: false,
+  } },
   flexibleDurationEnabled: { type: 'boolean', default: false },
   // Como ajustar a duracao: true = digitar + regua, false = so digitar. Nasce
   // ligada porque e o que ja estava publicado; so vale com a duracao flexivel.
@@ -112,6 +123,13 @@ const isPlainObject = (value) => (
 // O valor salvo, se for do tipo certo; senao, o padrao. A lista de mensagens
 // passa pela mesma validacao da gravacao, e sai sempre como copia nova.
 const resolveStoredValue = (key, rule, value) => {
+  if (rule.type === 'financeDisplay') {
+    const source = isPlainObject(value) ? value : {};
+    return Object.fromEntries(Object.entries(rule.default).map(([subkey, defaultValue]) => [
+      subkey, typeof source[subkey] === 'boolean' ? source[subkey] : defaultValue,
+    ]));
+  }
+
   if (rule.type === 'templates') {
     const { value: items, error } = parseTemplateList(key, value);
     return error ? [] : items;
@@ -142,6 +160,30 @@ export const resolveAccountSettings = (stored) => {
 // Valida uma chave. Devolve `{ value }` (ja normalizado) ou `{ error }`.
 const parseSettingValue = (key, value) => {
   const rule = ACCOUNT_SETTINGS_SCHEMA[key];
+
+  if (rule.type === 'financeDisplay') {
+    if (!isPlainObject(value)) {
+      return { error: `${key} deve ser um objeto.` };
+    }
+
+    const keys = Object.keys(value);
+    if (keys.length === 0) {
+      return { error: `${key}: informe ao menos uma preferência.` };
+    }
+
+    const defaults = rule.default;
+    const unknownKey = keys.find((subkey) => !Object.hasOwn(defaults, subkey));
+    if (unknownKey) {
+      return { error: `Preferência desconhecida em ${key}: ${unknownKey}.` };
+    }
+
+    const invalidKey = keys.find((subkey) => typeof value[subkey] !== 'boolean');
+    if (invalidKey) {
+      return { error: `${key}.${invalidKey} deve ser verdadeiro ou falso.` };
+    }
+
+    return { value: { ...value } };
+  }
 
   if (rule.type === 'templates') {
     return parseTemplateList(key, value);
