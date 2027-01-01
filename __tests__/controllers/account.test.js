@@ -47,6 +47,17 @@ describe('AccountController', () => {
       whatsappConfirmationEnabled: false,
       whatsappConfirmationTemplate: '',
       whatsappConfirmationTemplates: [],
+      financeDisplay: {
+        comparePreviousYear: true,
+        monthlyChart: true,
+        yearAccumulated: true,
+        dayByDay: true,
+        monthProgressSignals: true,
+        monthProgressNetUpcoming: false,
+        summaryNet: false,
+        clientData: false,
+        hideValues: false,
+      },
     });
   });
 
@@ -71,6 +82,17 @@ describe('AccountController', () => {
       whatsappConfirmationEnabled: false,
       whatsappConfirmationTemplate: '',
       whatsappConfirmationTemplates: [],
+      financeDisplay: {
+        comparePreviousYear: true,
+        monthlyChart: true,
+        yearAccumulated: true,
+        dayByDay: true,
+        monthProgressSignals: true,
+        monthProgressNetUpcoming: false,
+        summaryNet: false,
+        clientData: false,
+        hideValues: false,
+      },
     });
   });
 
@@ -91,6 +113,17 @@ describe('AccountController', () => {
       whatsappConfirmationEnabled: false,
       whatsappConfirmationTemplate: '',
       whatsappConfirmationTemplates: [],
+      financeDisplay: {
+        comparePreviousYear: true,
+        monthlyChart: true,
+        yearAccumulated: true,
+        dayByDay: true,
+        monthProgressSignals: true,
+        monthProgressNetUpcoming: false,
+        summaryNet: false,
+        clientData: false,
+        hideValues: false,
+      },
     });
   });
 
@@ -114,6 +147,17 @@ describe('AccountController', () => {
       whatsappConfirmationEnabled: false,
       whatsappConfirmationTemplate: '',
       whatsappConfirmationTemplates: [],
+      financeDisplay: {
+        comparePreviousYear: true,
+        monthlyChart: true,
+        yearAccumulated: true,
+        dayByDay: true,
+        monthProgressSignals: true,
+        monthProgressNetUpcoming: false,
+        summaryNet: false,
+        clientData: false,
+        hideValues: false,
+      },
     });
   });
 
@@ -138,6 +182,17 @@ describe('AccountController', () => {
       whatsappConfirmationEnabled: false,
       whatsappConfirmationTemplate: '',
       whatsappConfirmationTemplates: [],
+      financeDisplay: {
+        comparePreviousYear: true,
+        monthlyChart: true,
+        yearAccumulated: true,
+        dayByDay: true,
+        monthProgressSignals: true,
+        monthProgressNetUpcoming: false,
+        summaryNet: false,
+        clientData: false,
+        hideValues: false,
+      },
     });
   });
 
@@ -417,6 +472,56 @@ describe('AccountController', () => {
       .expect(400);
 
     expect(User.findByPk).not.toHaveBeenCalled();
+  });
+
+  describe('financeDisplay', () => {
+    const defaults = {
+      comparePreviousYear: true,
+      monthlyChart: true,
+      yearAccumulated: true,
+      dayByDay: true,
+      monthProgressSignals: true,
+      monthProgressNetUpcoming: false,
+      summaryNet: false,
+      clientData: false,
+      hideValues: false,
+    };
+
+    it('GET devolve todos os padroes', async () => {
+      User.findByPk.mockResolvedValue(buildAccount({}));
+      const response = await request(buildApp(OWNER)).get('/account/settings').expect(200);
+      expect(response.body.financeDisplay).toEqual(defaults);
+    });
+
+    it('PATCH parcial mescla com o que ja estava salvo', async () => {
+      const account = buildAccount({ financeDisplay: { monthlyChart: false, clientData: true, extra: true } });
+      User.findByPk.mockResolvedValue(account);
+      const response = await request(buildApp(OWNER))
+        .patch('/account/settings').send({ financeDisplay: { hideValues: true } }).expect(200);
+      expect(account.update).toHaveBeenCalledWith({ settings: {
+        financeDisplay: { ...defaults, monthlyChart: false, clientData: true, hideValues: true },
+      } });
+      expect(response.body.financeDisplay).toEqual({ ...defaults, monthlyChart: false, clientData: true, hideValues: true });
+    });
+
+    it.each([
+      [{ unknown: true }],
+      [{ monthlyChart: 'sim' }],
+      [{}],
+      ['texto'],
+      [null],
+    ])('recusa financeDisplay invalido %j', async (financeDisplay) => {
+      await request(buildApp(OWNER)).patch('/account/settings').send({ financeDisplay }).expect(400);
+      expect(User.findByPk).not.toHaveBeenCalled();
+    });
+
+    it('subchaves salvas invalidas caem no padrao e desconhecidas nao vazam', async () => {
+      User.findByPk.mockResolvedValue(buildAccount({ financeDisplay: {
+        monthlyChart: 'sim', clientData: true, legado: true,
+      } }));
+      const response = await request(buildApp(OWNER)).get('/account/settings').expect(200);
+      expect(response.body.financeDisplay).toEqual({ ...defaults, clientData: true });
+    });
   });
 
   it('conta inexistente devolve 404', async () => {
